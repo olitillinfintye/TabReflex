@@ -151,6 +151,28 @@ describe('bomb mode', () => {
   });
 });
 
+describe('solo practice and nicknames', () => {
+  it('lets one player start when the table allows it', () => {
+    const room = new Room('', () => {}, Math.random, 1);
+    const res = room.join('solo', 'solo', '');
+    if (!res.ok) throw new Error();
+    room.selectIcon(res.player.id, 'star');
+    room.setReady(res.player.id, true);
+    expect(room.start(res.player.id).ok).toBe(true);
+    for (let i = 0; i < 5; i++) { untilSpawn(room); hit(room); }
+    expect(room.turn).toBe(5);
+    vi.advanceTimersByTime(5000);
+    expect(room.result).toMatchObject({ loserId: res.player.id, turns: 5 });
+  });
+
+  it('takes a nickname with Ready and keeps the old one when it is blank', () => {
+    const { room, ids } = table(2);
+    room.setReady(ids[0], true, 'Leo');
+    room.setReady(ids[0], false, '');
+    expect(p(room, ids[0]).name).toBe('Leo');
+  });
+});
+
 describe('other modes', () => {
   it('lives: losing hearts, elimination, last one standing', () => {
     const { room, ids, of } = table(3, { mode: 'lives' });

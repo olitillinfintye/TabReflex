@@ -116,7 +116,7 @@ export interface ClientToServer {
   'room:leave': () => void;
   'room:config': (p: Partial<Config>, cb: AckFn) => void;
   'player:select_icon': (p: { iconId: IconId }, cb: AckFn) => void;
-  'player:toggle_ready': (p: { ready: boolean }, cb: AckFn) => void;
+  'player:toggle_ready': (p: { ready: boolean; name?: string }, cb: AckFn) => void;
   'game:start': (cb: AckFn) => void;
   'game:reset': (cb: AckFn) => void;
   'game:tap': (p: { sequenceId: number }) => void;

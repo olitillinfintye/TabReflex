@@ -77,7 +77,11 @@ export class Room {
   private clockTimer?: NodeJS.Timeout;
   private hostTimer?: NodeJS.Timeout;
 
-  constructor(readonly id: string, private broadcast: Broadcast, private rng: Rng = Math.random) {}
+  constructor(
+    readonly id: string, private broadcast: Broadcast, private rng: Rng = Math.random,
+    /** 1 for solo practice, which runs this same class inside the browser. */
+    private minPlayers = MIN_PLAYERS,
+  ) {}
 
   // ---------- roster ----------
 
@@ -179,11 +183,12 @@ export class Room {
     return OK;
   }
 
-  setReady(playerId: string, ready: unknown): Ack {
+  setReady(playerId: string, ready: unknown, name = ''): Ack {
     const player = this.players.get(playerId);
     if (!player) return fail('You are not at this table.');
     if (!this.canEditSeat(player)) return fail('Wait for the round to finish.');
     if (!player.iconId) return fail('Pick a hero icon first!');
+    if (name) player.name = name;
     player.ready = ready === true;
     this.touch();
     this.sync();
@@ -212,7 +217,7 @@ export class Room {
     if (playerId !== this.hostId) return fail('Only the host can start.');
     if (this.state !== 'LOBBY' && this.state !== 'ROUND_OVER') return fail('The round is already running.');
     const roster = this.connected().filter((p) => p.ready && p.iconId);
-    if (roster.length < MIN_PLAYERS) return fail('At least 2 players must be ready.');
+    if (roster.length < this.minPlayers) return fail('At least 2 players must be ready.');
     this.stopTimers();
     this.touch();
     this.turn = 0;

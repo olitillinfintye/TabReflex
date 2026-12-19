@@ -1,15 +1,15 @@
 /** The ten hero icons. Each icon owns its colour, so a unique icon is always a unique colour too. */
 export const ICONS = [
-  { id: 'bolt', label: 'Bolt', color: '#2563EB' },
-  { id: 'flame', label: 'Fireball', color: '#EA580C' },
-  { id: 'star', label: 'Starburst', color: '#EAB308' },
-  { id: 'crown', label: 'Crown', color: '#9333EA' },
-  { id: 'heart', label: 'Heart', color: '#E11D48' },
-  { id: 'paw', label: 'Beast Paw', color: '#0891B2' },
-  { id: 'diamond', label: 'Diamond', color: '#DB2777' },
-  { id: 'skull', label: 'Skull', color: '#475569' },
-  { id: 'clover', label: 'Clover', color: '#16A34A' },
-  { id: 'sun', label: 'Sun', color: '#65A30D' },
+  { id: 'bolt', label: 'Bolt', color: '#1674ff' },
+  { id: 'flame', label: 'Flame', color: '#ff5723' },
+  { id: 'star', label: 'Star', color: '#ffca0c' },
+  { id: 'heart', label: 'Heart', color: '#ec2358' },
+  { id: 'clover', label: 'Clover', color: '#0fa962' },
+  { id: 'crown', label: 'Crown', color: '#9438ec' },
+  { id: 'paw', label: 'Paw', color: '#049cb6' },
+  { id: 'gem', label: 'Gem', color: '#ef3daa' },
+  { id: 'ghost', label: 'Ghost', color: '#536686' },
+  { id: 'sun', label: 'Sun', color: '#addb28' },
 ] as const;
 
 export type IconId = (typeof ICONS)[number]['id'];

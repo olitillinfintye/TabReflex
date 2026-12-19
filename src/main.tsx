@@ -1,34 +1,31 @@
 import '@fontsource/bangers/latin-400.css';
-import '@fontsource/barlow-condensed/latin-600-italic.css';
-import '@fontsource/barlow-condensed/latin-800-italic.css';
+import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Panels } from './art.tsx';
 import { Board, Countdown, Over } from './Board.tsx';
+import { Dialogs, TopBar, type Popup } from './Chrome.tsx';
 import { useGame } from './game.ts';
 import { Home, Lobby } from './Lobby.tsx';
 import './styles.css';
 
-function Screen() {
-  const { room, me, resuming } = useGame();
-  if (resuming) return <div className="page"><Panels /><p className="ribbon centre">Getting your seat back…</p></div>;
-  const self = room?.players.find((p) => p.id === me);
-  if (!room || !self) return <Home />;
-  if (room.state === 'LOBBY' || !self.inRound) return <Lobby room={room} />;
-  if (room.state === 'COUNTDOWN') return <Countdown room={room} />;
-  if (room.state === 'ROUND_OVER' && room.result) return <Over room={room} result={room.result} />;
-  return <Board room={room} self={self} />;
-}
-
 function App() {
-  const { toast, online, room } = useGame();
+  const { room, me, resuming, toast, online } = useGame();
+  const [popup, setPopup] = useState<Popup>(null);
+  const self = room?.players.find((p) => p.id === me);
+  const playing = !!self?.inRound && room!.state !== 'LOBBY' && room!.state !== 'ROUND_OVER';
+
   return (
-    <>
-      <Screen />
-      <div className="toasts" role="status">
-        {!online && room && <p className="toast">Connection lost. Reconnecting…</p>}
-        {toast && <p key={toast.id} className="toast">{toast.text}</p>}
-      </div>
-    </>
+    <main>
+      {resuming ? <div className="resume"><div className="strap">Getting your seat back…</div></div>
+        : !room || !self ? <Home />
+        : room.state === 'LOBBY' || !self.inRound ? <Lobby room={room} self={self} open={setPopup} />
+        : room.state === 'COUNTDOWN' ? <Countdown room={room} self={self} />
+        : room.state === 'ROUND_OVER' && room.result ? <Over room={room} result={room.result} />
+        : <Board room={room} self={self} />}
+      {!playing && !resuming && <TopBar open={setPopup} />}
+      {!playing && <Dialogs popup={popup} close={() => setPopup(null)} />}
+      {!online && room?.roomId ? <div role="status" className="notice">Connection lost. Reconnecting…</div>
+        : toast && <div role="status" key={toast.id} className="notice">{toast.text}</div>}
+    </main>
   );
 }
 

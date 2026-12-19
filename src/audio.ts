@@ -2,8 +2,15 @@
 let ctx: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
 
+const load = () => { try { return localStorage.getItem('tr.sound') === 'off'; } catch { return false; } };
+export let muted = load();
+export function setMuted(on: boolean) {
+  muted = on;
+  try { localStorage.setItem('tr.sound', on ? 'off' : 'on'); } catch { /* private mode */ }
+}
+
 function ready(): AudioContext | null {
-  return ctx?.state === 'running' ? ctx : null;
+  return ctx?.state === 'running' && !muted ? ctx : null;
 }
 
 /** Browsers keep audio muted until a real touch. Safe to call on every gesture. */
@@ -55,6 +62,7 @@ function hiss(at: number, dur: number, vol: number, from: number, to: number) {
 const sfx = (play: (now: number) => void) => () => { const c = ready(); if (c) play(c.currentTime); };
 
 export const playBeep = (last: boolean) => sfx((t) => tone('square', last ? 1040 : 620, last ? 1040 : 620, t, last ? 0.3 : 0.14, 0.16))();
+export const playClick = sfx((t) => tone('triangle', 370, 650, t, 0.085, 0.22));
 export const playPop = sfx((t) => {
   hiss(t, 0.06, 0.35, 6000, 900);
   tone('triangle', 520, 1250, t, 0.09, 0.5);

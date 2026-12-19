@@ -92,7 +92,7 @@ export function attachSockets(http: HttpServer, opts: { trustProxy?: boolean } =
 
     socket.on('room:config', (p, cb) => act(cb, (s) => s.room.setConfig(s.playerId, p)));
     socket.on('player:select_icon', (p, cb) => act(cb, (s) => s.room.selectIcon(s.playerId, p?.iconId)));
-    socket.on('player:toggle_ready', (p, cb) => act(cb, (s) => s.room.setReady(s.playerId, p?.ready)));
+    socket.on('player:toggle_ready', (p, cb) => act(cb, (s) => s.room.setReady(s.playerId, p?.ready, cleanName(p?.name))));
     socket.on('game:start', (cb) => act(cb, (s) => s.room.start(s.playerId)));
     socket.on('game:reset', (cb) => act(cb, (s) => s.room.reset(s.playerId)));
     socket.on('game:tap', (p) => {

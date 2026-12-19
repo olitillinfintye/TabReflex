@@ -1,13 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { IconId } from '../shared/icons.ts';
-import { CODE_LENGTH, normaliseCode } from '../shared/rules.ts';
+import { Room } from '../server/room.ts';
+import { CODE_LENGTH, cleanName, normaliseCode } from '../shared/rules.ts';
 import type { Ack, ClientToServer, Config, PenaltyEvent, RoomSnapshot, ServerToClient, SpawnEvent } from '../shared/types.ts';
 import { playBeep, playBoom, playPop, playWarn, setTickTurn, setTicking, vibrate } from './audio.ts';
 import { keepAwake } from './wake.ts';
 
 export interface LiveTarget extends SpawnEvent { startedAt: number }
-export interface HitFlash { seq: number; iconId: IconId; ms: number }
 
 export interface View {
   online: boolean;
@@ -16,7 +16,8 @@ export interface View {
   me: string | null;
   room: RoomSnapshot | null;
   targets: LiveTarget[];
-  hit: HitFlash | null;
+  /** Spawn just tapped on this phone, while its "Pow!" shows. */
+  hit: number | null;
   penalty: PenaltyEvent | null;
   scoreEndsAt: number | null;
   toast: { id: number; text: string } | null;
@@ -47,7 +48,14 @@ export const linkedCode = (() => {
 let savedRoom = store.get('tr.room');
 if (linkedCode && savedRoom && savedRoom !== linkedCode) savedRoom = null;
 
+const loadName = () => { try { return localStorage.getItem('tr.name') ?? ''; } catch { return ''; } };
+export const saveName = (n: string) => { try { localStorage.setItem('tr.name', n); } catch { /* private mode */ } };
+export const savedName = loadName();
+
 // ---------- store ----------
+
+/** Solo practice: the real game rules running in this browser, with no server involved. */
+let solo: Room | null = null;
 
 let view: View = {
   online: false, resuming: !!savedRoom, me: null, room: null, targets: [], hit: null, penalty: null, scoreEndsAt: null,
@@ -65,7 +73,7 @@ function set(patch: Partial<View>) {
   const { room, me } = view;
   const playing = !!room && ['SPAWN_DELAY', 'ACTIVE_SPAWN', 'HIT_FEEDBACK'].includes(room.state);
   setTickTurn(room?.turn ?? 0);
-  setTicking(playing && view.online && room.hostId === me);
+  setTicking(playing && (view.online || !!solo) && room.hostId === me);
   listeners.forEach((l) => l());
 }
 
@@ -91,6 +99,13 @@ let connectedAt = 0;
 const socket: Socket<ServerToClient, ClientToServer> = io({
   transports: __VERCEL__ ? ['websocket'] : ['websocket', 'polling'], reconnectionDelay: 300, reconnectionDelayMax: 2000,
 });
+
+const handlers: Partial<Record<keyof ServerToClient, (...args: never[]) => void>> = {};
+/** Game events, whether they come from the server or from a solo table. */
+function on<E extends 'room:state_sync' | 'room:notice' | `game:${string}` & keyof ServerToClient>(event: E, run: ServerToClient[E]) {
+  handlers[event] = run as (...args: never[]) => void;
+  socket.on(event, run as never);
+}
 
 /** Opens a new connection, which may reach another copy of the server. */
 const reconnect = () => { socket.disconnect().connect(); };
@@ -125,9 +140,9 @@ socket.on('connect', () => {
     toast(res.code === 'NOT_FOUND' ? 'That table has closed.' : res.error);
   });
 });
-socket.on('disconnect', () => set({ online: false, targets: [] }));
+socket.on('disconnect', () => set(solo ? { online: false } : { online: false, targets: [] }));
 
-socket.on('room:state_sync', (room) => {
+on('room:state_sync', (room) => {
   const known = new Map(view.targets.map((t) => [t.sequenceId, t]));
   const fresh = room.state === 'LOBBY' || room.state === 'COUNTDOWN';
   if (fresh) handled.clear();
@@ -138,7 +153,7 @@ socket.on('room:state_sync', (room) => {
     ...(fresh && { hit: null, penalty: null }),
   });
 });
-socket.on('room:notice', (n) => toast(n.text));
+on('room:notice', (n) => toast(n.text));
 socket.on('room:replaced', () => { forgetRoom(); toast('This seat was opened in another tab.'); });
 socket.on('room:closed', () => { forgetRoom(); toast('The table closed after a long break.'); });
 socket.on('net:ping', (cb) => cb());
@@ -158,14 +173,14 @@ if (__VERCEL__) {
 
 const isHost = () => !!view.me && view.room?.hostId === view.me;
 
-socket.on('game:countdown', ({ secondsRemaining }) => {
+on('game:countdown', ({ secondsRemaining }) => {
   if (!view.room) return;
   if (isHost()) playBeep(secondsRemaining === 1);
   keepAwake(true);
   set({ room: { ...view.room, state: 'COUNTDOWN', countdown: secondsRemaining } });
 });
 
-socket.on('game:spawn', (e) => {
+on('game:spawn', (e) => {
   if (!view.room) return;
   set({
     room: { ...view.room, state: 'ACTIVE_SPAWN', turn: e.turn },
@@ -176,9 +191,9 @@ socket.on('game:spawn', (e) => {
   });
 });
 
-socket.on('game:cancelled', ({ sequenceId }) => set({ targets: view.targets.filter((t) => t.sequenceId !== sequenceId) }));
+on('game:cancelled', ({ sequenceId }) => set({ targets: view.targets.filter((t) => t.sequenceId !== sequenceId) }));
 
-socket.on('game:defused', (e) => {
+on('game:defused', (e) => {
   if (!view.room) return;
   set({
     targets: view.targets.filter((t) => t.sequenceId !== e.sequenceId),
@@ -189,13 +204,13 @@ socket.on('game:defused', (e) => {
   });
 });
 
-socket.on('game:penalty', (penalty) => {
+on('game:penalty', (penalty) => {
   playWarn();
   vibrate([80]);
   set({ targets: [], hit: null, penalty });
 });
 
-socket.on('game:over', (result) => {
+on('game:over', (result) => {
   if (!view.room) return;
   if (view.room.players.find((p) => p.id === view.me)?.inRound) {
     playBoom();
@@ -214,14 +229,28 @@ if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
 // ---------- actions ----------
 
 const complain = (res: Ack<object>) => { if (!res.ok) toast(res.error); };
+/** Actions need a live seat; in solo practice they go straight to the local table. */
+const local = (run: (room: Room, me: string) => Ack) => {
+  if (!solo || !view.me) return false;
+  complain(run(solo, view.me));
+  return true;
+};
 
 export const actions = {
-  create(name: string, done: () => void) {
-    socket.emit('room:create', { sessionId, name }, (res) => { seated(res); complain(res); done(); });
+  solo() {
+    solo = new Room('', (event, ...args) => handlers[event]?.(...(args as never[])), Math.random, 1);
+    const res = solo.join('solo', 'solo', cleanName(loadName()));
+    if (!res.ok) return;
+    solo.selectIcon(res.player.id, 'bolt');
+    keepAwake(true);
+    set({ me: res.player.id });
   },
-  join(roomId: string, name: string, done: () => void) {
+  create(done: () => void) {
+    socket.emit('room:create', { sessionId, name: loadName() }, (res) => { seated(res); complain(res); done(); });
+  },
+  join(roomId: string, done: () => void) {
     const attempt = (triesLeft: number) => {
-      socket.emit('room:join', { roomId, sessionId, name }, (res) => {
+      socket.emit('room:join', { roomId, sessionId, name: loadName() }, (res) => {
         if (!res.ok && res.code === 'NOT_FOUND' && triesLeft > 1) {
           socket.once('connect', () => attempt(triesLeft - 1));
           return reconnect();
@@ -233,17 +262,29 @@ export const actions = {
     };
     attempt(MAX_TRIES);
   },
-  leave() { socket.emit('room:leave'); forgetRoom(); },
-  selectIcon(iconId: IconId) { socket.emit('player:select_icon', { iconId }, complain); },
-  setReady(ready: boolean) { socket.emit('player:toggle_ready', { ready }, complain); },
+  leave() {
+    if (solo) {
+      solo.dispose();
+      solo = null;
+    } else socket.emit('room:leave');
+    forgetRoom();
+  },
+  selectIcon(iconId: IconId) {
+    if (!local((r, me) => r.selectIcon(me, iconId))) socket.emit('player:select_icon', { iconId }, complain);
+  },
+  setReady(ready: boolean, name?: string) { socket.emit('player:toggle_ready', { ready, name }, complain); },
   setConfig(patch: Partial<Config>) { socket.emit('room:config', patch, complain); },
-  start() { socket.emit('game:start', complain); },
-  reset() { socket.emit('game:reset', complain); },
+  start() {
+    if (!local((r, me) => { r.setReady(me, true); return r.start(me); })) socket.emit('game:start', complain);
+  },
+  reset() {
+    if (!local((r, me) => { r.reset(me); return r.setReady(me, false); })) socket.emit('game:reset', complain);
+  },
 
   /** A finger landed anywhere on this phone during play. */
   tap() {
     const { room, me, targets } = view;
-    if (!room || !socket.connected) return;
+    if (!room || !me || (!solo && !socket.connected)) return;
     const mine = targets.find((t) => t.deviceId === me);
     const now = performance.now();
     if (!mine) {
@@ -253,15 +294,16 @@ export const actions = {
       }
       return;
     }
-    socket.emit('game:tap', { sequenceId: mine.sequenceId });
     handled.add(mine.sequenceId);
     lastHitAt = now;
     playPop();
     vibrate([35]);
     // Show the hit at once; the server still has the final word.
-    const hit = { seq: mine.sequenceId, iconId: mine.iconId, ms: Math.round(now - mine.startedAt) };
+    const hit = mine.sequenceId;
     set({ targets: targets.filter((t) => t !== mine), hit });
+    if (solo) solo.tap(me, hit);
+    else socket.emit('game:tap', { sequenceId: hit });
     clearTimeout(hitTimer);
-    hitTimer = setTimeout(() => { if (view.hit === hit) set({ hit: null }); }, 380);
+    hitTimer = setTimeout(() => { if (view.hit === hit) set({ hit: null }); }, 280);
   },
 };

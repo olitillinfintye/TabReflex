@@ -24,8 +24,10 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 
 - `server/room.ts`: the game itself. It owns all timers and decides every hit and miss.
 - `shared/rules.ts`: speeds, grace time and limits to tune.
-- `shared/icons.ts`, `src/HeroIcon.tsx`: the ten icons and their artwork.
-- `src/Board.tsx`, `src/Lobby.tsx`: the screens.
+- `shared/icons.ts`, `src/HeroIcon.tsx`: the ten icons and their colours.
+- `src/Lobby.tsx`, `src/Board.tsx`, `src/Chrome.tsx`: the menu and lobby, play and results, top bar and dialogs.
+- `src/assets/`, `src/styles.css`: the logo, backgrounds and theme. The icons come from Lucide, the lettering is Bangers.
+- Solo Practice runs `server/room.ts` inside the browser, so it needs no server.
 
 ## Rules
 
