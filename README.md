@@ -37,11 +37,21 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 
 ## Host online
 
+### Vercel
+
+Import the repository; `vercel.json` holds all the settings. Vercel serves the app and runs `api/server.ts` as the game server.
+
+- Tables live in the memory of one function instance. Phones normally share an instance, but Vercel does not guarantee it. A phone that lands on another one retries a few times, then shows "No table with that code".
+- Vercel closes every connection after 5 minutes. The app renews its connection between rounds to avoid a cut during play.
+- A new deployment can close open tables.
+
+### Any other host
+
 Use the `Dockerfile` on any host that supports WebSockets and provides HTTPS. Run **one instance**: tables live in memory, so a restart closes them.
 
 | Variable | Purpose |
 |---|---|
-| `PORT` | Port to listen on (default 3000) |
+| `PORT` | Port to listen on (default 3000, or the next free port if it is taken) |
 | `PUBLIC_URL` | Address used in QR codes when opened on localhost |
 | `TRUST_PROXY=1` | Set this behind a hosting proxy, so rate limits see real visitor addresses |
 

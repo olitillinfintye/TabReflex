@@ -82,11 +82,21 @@ const endsAt = (left: number | null) => (left === null ? null : performance.now(
 
 // ---------- socket ----------
 
+/** True in builds made by Vercel, where the server may run as several copies and cuts sockets after 5 minutes. */
+declare const __VERCEL__: boolean;
+const MAX_TRIES = __VERCEL__ ? 5 : 1;
+let resumeTries = 0;
+let connectedAt = 0;
+
 const socket: Socket<ServerToClient, ClientToServer> = io({
-  transports: ['websocket', 'polling'], reconnectionDelay: 300, reconnectionDelayMax: 2000,
+  transports: __VERCEL__ ? ['websocket'] : ['websocket', 'polling'], reconnectionDelay: 300, reconnectionDelayMax: 2000,
 });
 
+/** Opens a new connection, which may reach another copy of the server. */
+const reconnect = () => { socket.disconnect().connect(); };
+
 function forgetRoom() {
+  resumeTries = 0;
   savedRoom = null;
   store.set('tr.room', null);
   keepAwake(false);
@@ -97,6 +107,7 @@ function forgetRoom() {
 function seated(res: Ack<{ roomId: string; playerId: string }>) {
   if (!res.ok) return;
   savedRoom = res.roomId;
+  resumeTries = 0;
   store.set('tr.room', res.roomId);
   history.replaceState(null, '', `/${res.roomId}`);
   keepAwake(true);
@@ -104,10 +115,12 @@ function seated(res: Ack<{ roomId: string; playerId: string }>) {
 }
 
 socket.on('connect', () => {
+  connectedAt = performance.now();
   set({ online: true });
   if (!savedRoom) return;
   socket.emit('room:join', { roomId: savedRoom, sessionId, name: '', resume: true }, (res) => {
     if (res.ok) return seated(res);
+    if (res.code === 'NOT_FOUND' && ++resumeTries < MAX_TRIES) return reconnect();
     forgetRoom();
     toast(res.code === 'NOT_FOUND' ? 'That table has closed.' : res.error);
   });
@@ -133,6 +146,15 @@ socket.on('net:pings', (pings) => {
   if (!view.room) return;
   set({ room: { ...view.room, players: view.room.players.map((p) => ({ ...p, pingMs: pings[p.id] ?? null })) } });
 });
+
+// Renew an ageing connection between rounds, so that Vercel's limit does not cut it in the middle of one.
+if (__VERCEL__) {
+  const maxAge = 120_000 + Math.random() * 60_000; // spread out, so the phones do not all drop together
+  setInterval(() => {
+    const idle = view.room?.state === 'LOBBY' || view.room?.state === 'ROUND_OVER';
+    if (idle && socket.connected && performance.now() - connectedAt > maxAge) reconnect();
+  }, 1000);
+}
 
 const isHost = () => !!view.me && view.room?.hostId === view.me;
 
@@ -182,10 +204,12 @@ socket.on('game:over', (result) => {
   set({ targets: [], hit: null, penalty: null, scoreEndsAt: null, room: { ...view.room, state: 'ROUND_OVER', result } });
 });
 
-fetch('/api/info').then((r) => r.json()).then((info: { joinOrigin: string | null }) => {
-  // A QR code pointing at "localhost" would be useless on another phone.
-  if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) && info.joinOrigin) set({ joinOrigin: info.joinOrigin });
-}).catch(() => {});
+// A QR code pointing at "localhost" would be useless on another phone.
+if (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)) {
+  fetch('/api/info').then((r) => r.json()).then((info: { joinOrigin: string | null }) => {
+    if (info.joinOrigin) set({ joinOrigin: info.joinOrigin });
+  }).catch(() => {});
+}
 
 // ---------- actions ----------
 
@@ -196,7 +220,18 @@ export const actions = {
     socket.emit('room:create', { sessionId, name }, (res) => { seated(res); complain(res); done(); });
   },
   join(roomId: string, name: string, done: () => void) {
-    socket.emit('room:join', { roomId, sessionId, name }, (res) => { seated(res); complain(res); done(); });
+    const attempt = (triesLeft: number) => {
+      socket.emit('room:join', { roomId, sessionId, name }, (res) => {
+        if (!res.ok && res.code === 'NOT_FOUND' && triesLeft > 1) {
+          socket.once('connect', () => attempt(triesLeft - 1));
+          return reconnect();
+        }
+        seated(res);
+        complain(res);
+        done();
+      });
+    };
+    attempt(MAX_TRIES);
   },
   leave() { socket.emit('room:leave'); forgetRoom(); },
   selectIcon(iconId: IconId) { socket.emit('player:select_icon', { iconId }, complain); },

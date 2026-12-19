@@ -8,7 +8,8 @@ import { attachSockets } from './sockets.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dev = process.argv.includes('--dev');
-const port = Number(process.env.PORT) || 3000;
+const fixedPort = Number(process.env.PORT) || null;
+let port = fixedPort ?? 3000;
 
 /** Addresses other phones on the same Wi-Fi can reach, best guess first. */
 function lanAddresses(): string[] {
@@ -48,11 +49,23 @@ if (dev) {
   app.get('/{*any}', (_req, res) => { res.sendFile(path.join(dist, 'index.html')); });
 }
 
-http.listen(port, () => {
+// Without an explicit PORT, step past ports that another program (or another TapReflex) is using.
+const lastPort = fixedPort ?? port + 10;
+http.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  if (port >= lastPort) {
+    console.error(`Port ${port} is already in use. Close the other program or set PORT to a free port.`);
+    process.exit(1);
+  }
+  console.log(`Port ${port} is already in use, trying ${port + 1}...`);
+  http.listen(++port);
+});
+http.on('listening', () => {
   console.log(`\n  TapReflex is running!\n\n  This computer:  http://localhost:${port}`);
   for (const ip of lanAddresses()) console.log(`  Phones (Wi-Fi): http://${ip}:${port}`);
   console.log();
 });
+http.listen(port);
 
 let closing = false;
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
