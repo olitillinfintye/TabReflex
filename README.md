@@ -41,7 +41,8 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 
 Import the repository; `vercel.json` holds all the settings. Vercel serves the app and runs `api/server.ts` as the game server.
 
-- Tables live in the memory of one function instance. Phones normally share an instance, but Vercel does not guarantee it. A phone that lands on another one retries a few times, then shows "No table with that code".
+- Tables live in the memory of one function instance. Vercel may send phones to different instances, mostly when several join at once, so the app retries up to 5 times before it shows "No table with that code". A guarantee would need a shared store such as Redis.
+- The server runs in Paris (`cdg1`). Set `regions` in `vercel.json` to the region nearest your players: a slow connection eats into their reaction time.
 - Vercel closes every connection after 5 minutes. The app renews its connection between rounds to avoid a cut during play.
 - A new deployment can close open tables.
 
