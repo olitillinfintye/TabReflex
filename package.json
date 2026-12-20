@@ -1,0 +1,8 @@
+{
+  "name": "tapreflex-deploy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Built files only, generated from main. No npm install or build needed.",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node app.js" }
+}

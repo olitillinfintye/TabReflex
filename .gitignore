@@ -1,0 +1,8 @@
+node_modules
+tmp
+logs
+*.log
+.env
+.htaccess
+.well-known
+cgi-bin
