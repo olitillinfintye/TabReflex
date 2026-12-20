@@ -24,6 +24,29 @@ export function fuseMs(mode: Mode, n: number): number {
   return Math.round(c.floorMs + (c.startMs - c.floorMs) * c.decay ** (Math.max(1, n) - 1));
 }
 
+// ---------- Memory Match ----------
+
+export const MEMORY_MIN_PHONES = 2;
+export const MEMORY_POINTS = { step: 25, clear: 100 };
+/** C major pentatonic: any order of these notes sounds pleasant. One per phone. */
+export const NOTES = [261.63, 293.66, 329.63, 392, 440, 523.25, 587.33, 659.25, 783.99, 880];
+
+const PACE = [[620, 230, 4500], [580, 210, 4000], [540, 200, 4000], [500, 190, 3500], [460, 180, 3500], [420, 170, 3000]];
+/** Flash, dark gap and time per tap. Rounds after the sixth keep its speed. */
+export function memoryPace(round: number) {
+  const [flashMs, gapMs, recallMs] = PACE[Math.min(Math.max(1, round), PACE.length) - 1];
+  return { flashMs, gapMs, recallMs };
+}
+
+export function shuffled<T>(items: T[], rng: () => number): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
 /** Room codes skip I, O, 0 and 1 because they are easy to misread. */
 export const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const CODE_LENGTH = 4;

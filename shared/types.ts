@@ -1,13 +1,51 @@
 import type { IconId } from './icons.ts';
 
-export type RoomState = 'LOBBY' | 'COUNTDOWN' | 'SPAWN_DELAY' | 'ACTIVE_SPAWN' | 'HIT_FEEDBACK' | 'ROUND_OVER';
+export type RoomState = 'LOBBY' | 'COUNTDOWN' | 'SPAWN_DELAY' | 'ACTIVE_SPAWN' | 'HIT_FEEDBACK' | 'ROUND_OVER'
+  | 'TURN_ANNOUNCE' | 'PATTERN_PLAYBACK' | 'PLAYER_RECALL' | 'TURN_SUCCESS' | 'TURN_MISS' | 'TURN_PAUSED';
+export type Game = 'reflex' | 'memory';
+export type MemoryMode = 'elimination' | 'marathon';
 export type Mode = 'bomb' | 'lives' | 'score' | 'chaos';
 export type MisTapPolicy = 'forgiving' | 'strict';
 export type Connection = 'CONNECTED' | 'RECONNECTING';
 
 export interface Config {
+  game: Game;
   mode: Mode;
   misTapPolicy: MisTapPolicy;
+  memoryMode: MemoryMode;
+  /** Marathon only, 3 to 10. */
+  memoryRounds: number;
+  /** Pattern length in round 1. */
+  memoryStart: 3 | 4;
+  memoryTimed: boolean;
+}
+
+export interface TurnResult {
+  outcome: 'SUCCESS' | 'MISS';
+  playerId: string;
+  /** Steps tapped correctly. */
+  steps: number;
+  reason: 'WRONG_PHONE' | 'TIMEOUT' | 'DISCONNECTED' | null;
+  /** After a miss, the phone that should have been tapped. */
+  expectedId: string | null;
+  out: boolean;
+}
+
+export interface MemoryView {
+  turnId: number;
+  round: number;
+  /** Null when the match runs until one player is left. */
+  rounds: number | null;
+  length: number;
+  activeId: string;
+  /** Steps tapped correctly so far this turn. */
+  step: number;
+  /** Each phone's own note, in hertz. */
+  notes: Record<string, number>;
+  /** Time allowed per tap, or null when untimed. */
+  recallMs: number | null;
+  recallLeftMs: number | null;
+  result: TurnResult | null;
 }
 
 /** What every phone may know about a player. The secret session id is never sent to others. */
@@ -64,16 +102,20 @@ export interface LeaderboardRow {
   avgMs: number | null;
   score: number;
   lives: number;
+  /** Memory Match: longest pattern repeated, and share of taps that were right. */
+  longest?: number;
+  accuracy?: number;
 }
 
 export interface RoundResult {
-  mode: Mode;
-  reason: 'TIMEOUT' | 'MISTAP' | 'TIME_UP' | 'LAST_STANDING';
+  mode: Mode | 'memory';
+  reason: 'TIMEOUT' | 'MISTAP' | 'TIME_UP' | 'LAST_STANDING' | 'ROUNDS_DONE';
   loserId: string | null;
   winnerId: string | null;
   turns: number;
   fastest: { ms: number; playerId: string } | null;
   leaderboard: LeaderboardRow[];
+  memory?: { variant: MemoryMode; rounds: number; longest: number };
 }
 
 export interface RoomSnapshot {
@@ -87,6 +129,8 @@ export interface RoomSnapshot {
   timeLeftMs: number | null;
   countdown: number | null;
   result: RoundResult | null;
+  /** Present while a Memory Match runs. */
+  memory: MemoryView | null;
 }
 
 export type Ack<T = object> = ({ ok: true } & T) | { ok: false; error: string; code?: string };
@@ -103,6 +147,11 @@ export interface ServerToClient {
   'game:defused': (e: DefusedEvent) => void;
   'game:penalty': (e: PenaltyEvent) => void;
   'game:over': (e: RoundResult) => void;
+  'memory:turn_announce': (e: { turnId: number }) => void;
+  'memory:playback_step': (e: { turnId: number; step: number; deviceId: string; flashMs: number }) => void;
+  'memory:recall_start': (e: { turnId: number }) => void;
+  'memory:step_hit': (e: { turnId: number; step: number; deviceId: string }) => void;
+  'memory:turn_result': (e: TurnResult) => void;
   'net:ping': (cb: () => void) => void;
   'net:pings': (p: Record<string, number>) => void;
 }
@@ -119,5 +168,6 @@ export interface ClientToServer {
   'player:toggle_ready': (p: { ready: boolean; name?: string }, cb: AckFn) => void;
   'game:start': (cb: AckFn) => void;
   'game:reset': (cb: AckFn) => void;
+  /** `sequenceId` is the spawn id in Reflex and the turn id in Memory Match. */
   'game:tap': (p: { sequenceId: number }) => void;
 }

@@ -78,6 +78,31 @@ export const playBoom = sfx((t) => {
   tone('square', 90, 30, t, 0.35, 0.3);
 });
 
+/** One phone's own note in Memory Match. Ends before the flash does, so a repeat is heard as two hits. */
+export function playNote(hz: number, flashMs: number) {
+  const c = ready();
+  if (!c) return;
+  const t = c.currentTime;
+  const end = t + Math.max(0.12, (flashMs - 60) / 1000);
+  for (const [type, freq, vol] of [['triangle', hz, 0.36], ['sine', hz * 2, 0.09]] as const) {
+    const o = c.createOscillator();
+    const g = c.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.015); // a soft start avoids a speaker click
+    g.gain.setValueAtTime(vol, t + (end - t) * 0.7);
+    g.gain.exponentialRampToValueAtTime(0.001, end);
+    o.connect(g).connect(c.destination);
+    o.start(t);
+    o.stop(end);
+  }
+}
+export const playWhoosh = sfx((t) => { hiss(t, 0.35, 0.3, 500, 5000); tone('triangle', 392, 784, t + 0.12, 0.3, 0.25); });
+export const playGo = sfx((t) => { tone('triangle', 880, 880, t, 0.1, 0.3); tone('triangle', 1320, 1320, t + 0.11, 0.18, 0.3); });
+export const playFanfare = sfx((t) => [523.25, 659.25, 783.99, 1046.5].forEach((hz, i) => tone('triangle', hz, hz, t + i * 0.11, i === 3 ? 0.6 : 0.2, 0.32)));
+export const playBuzzer = sfx((t) => { tone('sawtooth', 190, 130, t, 0.25, 0.3); tone('sawtooth', 130, 55, t + 0.28, 0.5, 0.32); });
+
 // Ticking runs on the host phone only: several phones ticking together would echo.
 let tickTimer: ReturnType<typeof setInterval> | undefined;
 let nextTick = 0;

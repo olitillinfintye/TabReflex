@@ -23,6 +23,7 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 | `npm run bots -- K7MP 3` | Adds 3 bot players to table K7MP, for testing with few phones |
 
 - `server/room.ts`: the game itself. It owns all timers and decides every hit and miss.
+- `server/memory.ts`, `src/Memory.tsx`: Memory Match, plugged into the same table, seats and icons.
 - `shared/rules.ts`: speeds, grace time and limits to tune.
 - `shared/icons.ts`, `src/HeroIcon.tsx`: the ten icons and their colours.
 - `src/Lobby.tsx`, `src/Board.tsx`, `src/Chrome.tsx`: the menu and lobby, play and results, top bar and dialogs.
@@ -36,6 +37,15 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 - **Score**: 60 seconds, 100–300 points per hit, golden icons pay double, a miss costs 100.
 - **Chaos**: Bomb rules, with two icons at once after turn 10.
 - **Strict** taps: touching a dark phone counts as a miss for the player whose icon is burning, because a phone cannot tell whose finger it was.
+
+### Memory Match
+
+The host switches games with the tabs at the top of the lobby, or with one button on the results screen. Phones flash in order, each with its own note; the player whose turn it is taps them back in the same order. Patterns grow by one step per round.
+
+- **Last hero**: one mistake and you are out, but your phone stays on the table as a tile.
+- **Marathon**: 3–10 rounds; 25 points per right tap, plus 100 per step for a finished pattern.
+- **Timed** gives 4.5 seconds per tap, falling to 3 by round 6. **Relaxed** has no limit.
+- If a phone in the pattern drops out, the turn replays with a new pattern. The active player gets 5 seconds to reconnect.
 
 ## Host online
 

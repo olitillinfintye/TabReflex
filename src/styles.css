@@ -1287,3 +1287,93 @@ h3 {
 @media (max-height: 480px) and (orientation: landscape) {
   .countdown .strap, .countdown .watch { font-size: 1.2rem; }
 }
+
+/* ---------- Memory Match ---------- */
+
+.games { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+.game {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 54px;
+  border: 3px solid var(--ink);
+  border-radius: 9px;
+  background: #e6dcc3;
+  color: #5c5646;
+  font-size: 1.55rem;
+  opacity: 1;
+}
+.game svg { width: 1.1em; height: 1.1em; }
+.game[aria-pressed="true"] { color: var(--ink); box-shadow: 3px 4px var(--ink); transform: rotate(-1deg); }
+.game.reflex[aria-pressed="true"] { background: radial-gradient(#0002 1px, transparent 1.5px) 0 0/6px 6px, linear-gradient(#ffdf2d, #ff9a1f); }
+.game.memory[aria-pressed="true"] { background: radial-gradient(#0003 1px, transparent 1.5px) 0 0/6px 6px, linear-gradient(120deg, #a24bff, #14b4ee); color: #fff; }
+
+.memory .target { z-index: 1; }
+.memory > .target:not(.lit) { box-shadow: inset 0 0 0 2.4vmin var(--ink); }
+.announce { gap: 3vmin; }
+.announce .splat { width: 62vmin; height: 54vmin; }
+.announce .splat svg, .champion .splat svg { position: relative; z-index: 1; width: 46%; height: 46%; filter: drop-shadow(0 0 1px var(--ink)); }
+.announce .splat:after, .champion .splat:after { background: var(--color); }
+.announce .splat:before { background: #fff; transform: scale(1.04); }
+.announce .strap, .verdict .strap { max-width: 92vw; text-align: center; font-size: clamp(1.9rem, 10vmin, 6rem); line-height: 1; }
+.announce .tap { font-size: clamp(1.5rem, 7vmin, 4rem); }
+
+.frame {
+  position: fixed;
+  inset: 0;
+  padding: 14px;
+  background: conic-gradient(var(--color) calc(var(--left, 1) * 360deg), #262c3b 0);
+}
+.frame > div {
+  position: relative;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 4px solid var(--ink);
+  border-radius: 16px;
+  background: #0b101b;
+}
+.frame > div > * { grid-area: 1/1; }
+.frame svg { width: 52vmin; height: 52vmin; opacity: 0.1; }
+.frame .pips { position: absolute; top: 5vmin; display: flex; flex-wrap: wrap; justify-content: center; gap: 2vmin; padding: 0 5vmin; }
+.pips i { width: 4.5vmin; height: 4.5vmin; border: 0.7vmin solid #707a91; border-radius: 50%; }
+.pips i.done { background: var(--color); border-color: #fff; }
+.frame .go, .frame .dim { font-size: clamp(1.4rem, 7.5vmin, 4rem); text-align: center; max-width: 88%; }
+.frame .go { animation: breathe 0.8s ease-in-out infinite alternate; }
+.frame .dim { opacity: 0.3; font-size: clamp(1.2rem, 5vmin, 3rem); }
+.frame .note { position: absolute; bottom: 5vmin; opacity: 0.5; font-size: clamp(1rem, 4.6vmin, 2.4rem); text-align: center; max-width: 86%; line-height: 1.15; }
+@keyframes breathe { from { opacity: 0.45; } to { opacity: 0.85; } }
+
+.lit > svg { width: 58vmin; height: 58vmin; filter: drop-shadow(0.6vmin 1vmin #0a163060); }
+.wave { position: absolute; width: 60vmin; height: 60vmin; border: 2.5vmin solid #fff; border-radius: 50%; animation: wave 0.45s ease-out forwards; }
+@keyframes wave { from { opacity: 0.8; scale: 0.5; } to { opacity: 0; scale: 2; } }
+
+.verdict { gap: 3vmin; }
+.mark {
+  width: 56vmin;
+  height: 56vmin;
+  stroke: #fff;
+  stroke-width: 4.5;
+  filter: drop-shadow(1vmin 0 var(--ink)) drop-shadow(-1vmin 0 var(--ink)) drop-shadow(0 1vmin var(--ink)) drop-shadow(0 -1vmin var(--ink));
+  animation: pop 0.25s ease-out;
+}
+.hazard { background: repeating-linear-gradient(45deg, #dc2626 0 7vmin, #991b1b 7vmin 14vmin); }
+.memory > .hazard.here { box-shadow: inset 0 0 0 4vmin var(--gold), inset 0 0 14vmin 5vmin #fff9; }
+
+.wait { position: fixed; inset: 0; z-index: 2; display: grid; place-items: center; animation: shake 0.25s linear; }
+.wait b { padding: 0 0.5em; background: var(--gold); color: var(--ink); font-weight: 400; font-size: clamp(2rem, 11vmin, 6rem); transform: rotate(-5deg); }
+@keyframes shake { 25% { translate: -8px; } 50% { translate: 8px; } 75% { translate: -5px; } }
+
+.champion { display: grid; justify-items: center; margin-top: 6px; }
+.champion > svg { width: 54px; height: 54px; color: var(--gold); stroke: var(--ink); stroke-width: 1.5; margin-bottom: -20px; z-index: 2; }
+.champion .splat { width: clamp(150px, 26vmin, 230px); height: clamp(125px, 22vmin, 200px); }
+.champion .splat:before { background: var(--ink); }
+.champion .splat:after { background: var(--gold); }
+.champion .splat svg { color: var(--color); stroke: var(--ink); }
+.board .player strong small { display: block; font-size: 0.8rem; opacity: 0.65; font-weight: 600; }
+.swap { margin-top: 12px; background: linear-gradient(120deg, #a24bff, #14b4ee); color: #fff; }
+.board { scrollbar-width: none; }
+.board .player strong { text-align: left; }
+.board:has(small) { max-height: 226px; }

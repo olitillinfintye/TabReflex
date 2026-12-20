@@ -4,7 +4,9 @@ import type { IconId } from '../shared/icons.ts';
 import { Room } from '../server/room.ts';
 import { CODE_LENGTH, cleanName, normaliseCode } from '../shared/rules.ts';
 import type { Ack, ClientToServer, Config, PenaltyEvent, RoomSnapshot, ServerToClient, SpawnEvent } from '../shared/types.ts';
-import { playBeep, playBoom, playPop, playWarn, setTickTurn, setTicking, vibrate } from './audio.ts';
+import {
+  playBeep, playBoom, playBuzzer, playFanfare, playGo, playNote, playPop, playWarn, playWhoosh, setTickTurn, setTicking, vibrate,
+} from './audio.ts';
 import { keepAwake } from './wake.ts';
 
 export interface LiveTarget extends SpawnEvent { startedAt: number }
@@ -20,6 +22,11 @@ export interface View {
   hit: number | null;
   penalty: PenaltyEvent | null;
   scoreEndsAt: number | null;
+  /** Memory Match: this phone is lit, with a comic word when somebody tapped it. */
+  flash: { id: number; word?: string } | null;
+  /** Memory Match: set when this phone was tapped too early. */
+  wait: number | null;
+  recallEndsAt: number | null;
   toast: { id: number; text: string } | null;
   joinOrigin: string;
 }
@@ -59,7 +66,7 @@ let solo: Room | null = null;
 
 let view: View = {
   online: false, resuming: !!savedRoom, me: null, room: null, targets: [], hit: null, penalty: null, scoreEndsAt: null,
-  toast: null, joinOrigin: location.origin,
+  flash: null, wait: null, recallEndsAt: null, toast: null, joinOrigin: location.origin,
 };
 const listeners = new Set<() => void>();
 const handled = new Set<number>(); // spawns this phone already tapped
@@ -102,7 +109,7 @@ const socket: Socket<ServerToClient, ClientToServer> = io({
 
 const handlers: Partial<Record<keyof ServerToClient, (...args: never[]) => void>> = {};
 /** Game events, whether they come from the server or from a solo table. */
-function on<E extends 'room:state_sync' | 'room:notice' | `game:${string}` & keyof ServerToClient>(event: E, run: ServerToClient[E]) {
+function on<E extends 'room:state_sync' | 'room:notice' | `${'game' | 'memory'}:${string}` & keyof ServerToClient>(event: E, run: ServerToClient[E]) {
   handlers[event] = run as (...args: never[]) => void;
   socket.on(event, run as never);
 }
@@ -117,6 +124,7 @@ function forgetRoom() {
   keepAwake(false);
   history.replaceState(null, '', '/');
   set({ room: null, me: null, targets: [], hit: null, penalty: null, scoreEndsAt: null, resuming: false });
+  dark();
 }
 
 function seated(res: Ack<{ roomId: string; playerId: string }>) {
@@ -150,9 +158,79 @@ on('room:state_sync', (room) => {
     room,
     targets: room.targets.filter((t) => !handled.has(t.sequenceId)).map((t) => known.get(t.sequenceId) ?? live(t)),
     scoreEndsAt: endsAt(room.timeLeftMs),
+    recallEndsAt: endsAt(room.memory?.recallLeftMs ?? null),
     ...(fresh && { hit: null, penalty: null }),
   });
 });
+// ---------- Memory Match ----------
+
+/** Flashes of one phone are kept apart even if a slow network squeezes the gap between them. */
+const MIN_DARK_MS = 90;
+/** One finger can bounce on the glass. A deliberate second tap takes longer than this. */
+const BOUNCE_MS = 140;
+const ARM_MS = 400;
+let flashId = 0;
+let flashOnTimer: ReturnType<typeof setTimeout>;
+let flashOffTimer: ReturnType<typeof setTimeout>;
+let waitTimer: ReturnType<typeof setTimeout>;
+let litUntil = 0;
+let lastMemoryTap = 0;
+let recallOpensAt = 0;
+/** Taps already shown on this phone that the server has not confirmed yet. */
+let unconfirmed = 0;
+
+function dark() {
+  clearTimeout(flashOnTimer);
+  clearTimeout(flashOffTimer);
+  litUntil = 0;
+  unconfirmed = 0;
+  set({ flash: null, wait: null });
+}
+
+function lightUp(ms: number, word?: string) {
+  clearTimeout(flashOnTimer);
+  const on = () => {
+    const hz = view.room?.memory?.notes[view.me ?? ''];
+    if (hz) playNote(hz, ms);
+    litUntil = performance.now() + ms;
+    set({ flash: { id: ++flashId, word }, wait: null });
+    clearTimeout(flashOffTimer);
+    flashOffTimer = setTimeout(() => set({ flash: null }), ms);
+  };
+  const delay = word || !litUntil ? 0 : litUntil + MIN_DARK_MS - performance.now();
+  if (delay > 0) {
+    clearTimeout(flashOffTimer);
+    set({ flash: null });
+    flashOnTimer = setTimeout(on, Math.min(delay, MIN_DARK_MS));
+  } else on();
+}
+
+const currentTurn = (turnId: number) => view.room?.memory?.turnId === turnId;
+
+on('memory:turn_announce', () => { dark(); if (isHost()) playWhoosh(); });
+on('memory:playback_step', (e) => { if (currentTurn(e.turnId) && e.deviceId === view.me) lightUp(e.flashMs); });
+on('memory:recall_start', () => {
+  dark();
+  recallOpensAt = performance.now() + ARM_MS;
+  if (isHost()) playGo();
+});
+on('memory:step_hit', (e) => {
+  const { room, me } = view;
+  if (!room?.memory || !currentTurn(e.turnId)) return;
+  set({
+    room: { ...room, memory: { ...room.memory, step: e.step } },
+    recallEndsAt: room.memory.recallMs === null || e.step === room.memory.length ? null : performance.now() + room.memory.recallMs,
+  });
+  if (e.deviceId !== me) return;
+  if (unconfirmed) unconfirmed--;
+  else lightUp(280, 'Nice!');
+});
+on('memory:turn_result', (r) => {
+  dark();
+  if (r.outcome === 'SUCCESS') playFanfare();
+  else { playBuzzer(); vibrate([120, 40, 180]); }
+});
+
 on('room:notice', (n) => toast(n.text));
 socket.on('room:replaced', () => { forgetRoom(); toast('This seat was opened in another tab.'); });
 socket.on('room:closed', () => { forgetRoom(); toast('The table closed after a long break.'); });
@@ -166,7 +244,8 @@ socket.on('net:pings', (pings) => {
 if (__VERCEL__) {
   const maxAge = 120_000 + Math.random() * 60_000; // spread out, so the phones do not all drop together
   setInterval(() => {
-    const idle = view.room?.state === 'LOBBY' || view.room?.state === 'ROUND_OVER';
+    // Memory matches can outlast the limit, so the pause after each turn counts as idle too.
+    const idle = ['LOBBY', 'ROUND_OVER', 'TURN_SUCCESS', 'TURN_MISS'].includes(view.room?.state ?? '');
     if (idle && socket.connected && performance.now() - connectedAt > maxAge) reconnect();
   }, 1000);
 }
@@ -213,8 +292,8 @@ on('game:penalty', (penalty) => {
 on('game:over', (result) => {
   if (!view.room) return;
   if (view.room.players.find((p) => p.id === view.me)?.inRound) {
-    playBoom();
-    vibrate([120, 40, 220]);
+    if (result.memory) playFanfare();
+    else { playBoom(); vibrate([120, 40, 220]); }
   }
   set({ targets: [], hit: null, penalty: null, scoreEndsAt: null, room: { ...view.room, state: 'ROUND_OVER', result } });
 });
@@ -279,6 +358,32 @@ export const actions = {
   },
   reset() {
     if (!local((r, me) => { r.reset(me); return r.setReady(me, false); })) socket.emit('game:reset', complain);
+  },
+
+  /** Starts the other game straight from the results, without anyone joining again. */
+  switchGame(game: Config['game']) {
+    actions.setConfig({ game });
+    actions.start();
+  },
+
+  tapMemory() {
+    const { room, me } = view;
+    if (!room?.memory || !me || !socket.connected) return;
+    const now = performance.now();
+    if (now - lastMemoryTap < BOUNCE_MS) return;
+    lastMemoryTap = now;
+    const early = room.state === 'PATTERN_PLAYBACK' || (room.state === 'PLAYER_RECALL' && now < recallOpensAt);
+    if (early) {
+      set({ wait: now });
+      clearTimeout(waitTimer);
+      waitTimer = setTimeout(() => set({ wait: null }), 450);
+      return;
+    }
+    if (room.state !== 'PLAYER_RECALL' || room.memory.step >= room.memory.length) return;
+    unconfirmed++;
+    vibrate([35]);
+    lightUp(280, ['Zap!', 'Pop!', 'Nice!'][flashId % 3]);
+    socket.emit('game:tap', { sequenceId: room.memory.turnId });
   },
 
   /** A finger landed anywhere on this phone during play. */

@@ -5,6 +5,7 @@ import { Board, Countdown, Over } from './Board.tsx';
 import { Dialogs, TopBar, type Popup } from './Chrome.tsx';
 import { useGame } from './game.ts';
 import { Home, Lobby } from './Lobby.tsx';
+import { MemoryBoard, MemoryOver } from './Memory.tsx';
 import './styles.css';
 
 function App() {
@@ -19,7 +20,8 @@ function App() {
         : !room || !self ? <Home />
         : room.state === 'LOBBY' || !self.inRound ? <Lobby room={room} self={self} open={setPopup} />
         : room.state === 'COUNTDOWN' ? <Countdown room={room} self={self} />
-        : room.state === 'ROUND_OVER' && room.result ? <Over room={room} result={room.result} />
+        : room.state === 'ROUND_OVER' && room.result ? (room.result.memory ? <MemoryOver room={room} result={room.result} /> : <Over room={room} result={room.result} />)
+        : room.memory ? <MemoryBoard room={room} self={self} />
         : <Board room={room} self={self} />}
       {!playing && !resuming && <TopBar open={setPopup} />}
       {!playing && <Dialogs popup={popup} close={() => setPopup(null)} />}

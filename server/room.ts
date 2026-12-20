@@ -5,6 +5,7 @@ import {
 import type {
   Ack, Config, LeaderboardRow, Mode, PublicPlayer, RoomSnapshot, RoomState, RoundResult, ServerToClient, SpawnEvent,
 } from '../shared/types.ts';
+import { MemoryGame, type GameEngine } from './memory.ts';
 import { deviceWeight, playerWeight, weightedPick, type Rng } from './rng.ts';
 
 export const TIMING = {
@@ -20,7 +21,7 @@ export const TIMING = {
 
 export type Broadcast = <E extends keyof ServerToClient>(event: E, ...args: Parameters<ServerToClient[E]>) => void;
 
-interface Player {
+export interface Player {
   id: string;
   sessionId: string;
   socketId: string | null;
@@ -32,6 +33,10 @@ interface Player {
   score: number;
   hits: number;
   totalMs: number;
+  /** Memory Match only. */
+  misses: number;
+  longest: number;
+  outAt: number;
   fastestMs: number | null;
   lastSeenSpawn: number;
   defusedAt: number;
@@ -57,7 +62,10 @@ let nextPlayerId = 1;
 /** One table. Owns every timer and decides every hit and miss; phones only display and report taps. */
 export class Room {
   state: RoomState = 'LOBBY';
-  config: Config = { mode: 'bomb', misTapPolicy: 'forgiving' };
+  config: Config = {
+    game: 'reflex', mode: 'bomb', misTapPolicy: 'forgiving',
+    memoryMode: 'elimination', memoryRounds: 5, memoryStart: 3, memoryTimed: true,
+  };
   players = new Map<string, Player>();
   hostId = '';
   turn = 0;
@@ -66,6 +74,8 @@ export class Room {
   lastActivityAt = Date.now();
   emptySince: number | null = null;
 
+  /** Set while a Memory Match runs. Null means this class plays Reflex itself. */
+  engine: GameEngine | null = null;
   private seq = 0;
   /** Position on the difficulty curve. Follows the turn count except after an elimination. */
   private level = 1;
@@ -78,7 +88,7 @@ export class Room {
   private hostTimer?: NodeJS.Timeout;
 
   constructor(
-    readonly id: string, private broadcast: Broadcast, private rng: Rng = Math.random,
+    readonly id: string, readonly broadcast: Broadcast, private rng: Rng = Math.random,
     /** 1 for solo practice, which runs this same class inside the browser. */
     private minPlayers = MIN_PLAYERS,
   ) {}
@@ -99,13 +109,14 @@ export class Room {
       player = {
         id: `p${nextPlayerId++}`, sessionId, socketId, name: name || this.defaultName(), iconId: null, ready: false,
         inRound: false, lives: START_LIVES, score: 0, hits: 0, totalMs: 0, fastestMs: null, lastSeenSpawn: 0,
-        defusedAt: 0, pingMs: null,
+        defusedAt: 0, misses: 0, longest: 0, outAt: Infinity, pingMs: null,
       };
       this.players.set(player.id, player);
     }
     this.emptySince = null;
     if (!this.players.has(this.hostId)) this.hostId = player.id;
     if (player.id === this.hostId) clearTimeout(this.hostTimer);
+    this.engine?.phoneBack();
     this.sync();
     return { ok: true, player, oldSocketId };
   }
@@ -145,12 +156,10 @@ export class Room {
 
   private afterPhoneLost(playerId: string) {
     if (this.connected().length === 0) this.emptySince ??= Date.now();
-    if (this.inPlay()) {
+    if (this.engine) this.engine.phoneLost(playerId);
+    else if (this.inPlay()) {
       if (this.devices().length < MIN_PLAYERS) {
-        this.stopTimers();
-        this.state = 'LOBBY';
-        for (const p of this.players.values()) p.inRound = false;
-        this.broadcast('room:notice', { text: 'Round stopped: at least 2 connected phones are needed.' });
+        return this.abandon('Round stopped: at least 2 connected phones are needed.');
       } else if (this.config.mode === 'lives' && this.alive().length < 2) {
         this.finish('LAST_STANDING', null);
         return;
@@ -165,6 +174,15 @@ export class Room {
         if (unfair.length && !this.targets.length) this.goSpawnDelay(TIMING.respawnAfterDrop);
       }
     }
+    this.sync();
+  }
+
+  /** Calls the round off and returns everyone to the lobby. */
+  abandon(text: string) {
+    this.stopTimers();
+    this.state = 'LOBBY';
+    for (const p of this.players.values()) p.inRound = false;
+    this.broadcast('room:notice', { text });
     this.sync();
   }
 
@@ -197,10 +215,16 @@ export class Room {
 
   setConfig(playerId: string, patch: Partial<Config> | null | undefined): Ack {
     if (playerId !== this.hostId) return fail('Only the host can change the rules.');
-    if (this.state !== 'LOBBY') return fail('Rules can only change in the lobby.');
+    if (this.inPlay()) return fail('Rules can only change between rounds.');
     const modes: Mode[] = ['bomb', 'lives', 'score', 'chaos'];
     if (patch?.mode && modes.includes(patch.mode)) this.config.mode = patch.mode;
     if (patch?.misTapPolicy === 'forgiving' || patch?.misTapPolicy === 'strict') this.config.misTapPolicy = patch.misTapPolicy;
+    if (patch?.game === 'reflex' || patch?.game === 'memory') this.config.game = patch.game;
+    if (patch?.memoryMode === 'elimination' || patch?.memoryMode === 'marathon') this.config.memoryMode = patch.memoryMode;
+    if (patch?.memoryStart === 3 || patch?.memoryStart === 4) this.config.memoryStart = patch.memoryStart;
+    if (typeof patch?.memoryTimed === 'boolean') this.config.memoryTimed = patch.memoryTimed;
+    const rounds = patch?.memoryRounds;
+    if (Number.isInteger(rounds) && rounds! >= 3 && rounds! <= 10) this.config.memoryRounds = rounds!;
     this.touch();
     this.sync();
     return OK;
@@ -229,9 +253,10 @@ export class Room {
     for (const p of this.players.values()) {
       Object.assign(p, {
         inRound: roster.includes(p), lives: START_LIVES, score: 0, hits: 0, totalMs: 0, fastestMs: null,
-        lastSeenSpawn: 0, defusedAt: 0,
+        lastSeenSpawn: 0, defusedAt: 0, misses: 0, longest: 0, outAt: Infinity,
       });
     }
+    if (this.config.game === 'memory') this.engine = new MemoryGame(this, roster, this.rng);
     this.state = 'COUNTDOWN';
     this.countdown = COUNTDOWN_FROM;
     this.sync();
@@ -257,6 +282,7 @@ export class Room {
       this.countdown!--;
       if (this.countdown! > 0) return this.tickCountdown();
       this.countdown = null;
+      if (this.engine) return this.engine.begin();
       if (this.config.mode === 'score') {
         this.endsAt = Date.now() + SCORE_ROUND_MS;
         this.clockTimer = setTimeout(() => this.finish('TIME_UP', null), SCORE_ROUND_MS);
@@ -312,6 +338,7 @@ export class Room {
 
   /** Any finger on any phone. `sequenceId` is the spawn that phone believed was live. */
   tap(deviceId: string, sequenceId: unknown) {
+    if (this.engine) return this.engine.tap(deviceId, sequenceId);
     const device = this.players.get(deviceId);
     if (!device?.inRound || this.state !== 'ACTIVE_SPAWN') return;
     const own = this.targets.find((t) => t.deviceId === deviceId);
@@ -378,8 +405,6 @@ export class Room {
   }
 
   private finish(reason: RoundResult['reason'], loserId: string | null) {
-    this.stopTimers();
-    this.state = 'ROUND_OVER';
     const { mode } = this.config;
     const rows: LeaderboardRow[] = [...this.players.values()].filter((p) => p.inRound).map((p) => ({
       id: p.id, name: p.name, iconId: p.iconId!, hits: p.hits, fastestMs: p.fastestMs,
@@ -389,13 +414,19 @@ export class Room {
     const avg = (r: LeaderboardRow) => r.avgMs ?? 1e9;
     rows.sort((a, b) => main(b) - main(a) || b.hits - a.hits || avg(a) - avg(b));
     const quickest = rows.filter((r) => r.fastestMs !== null).sort((a, b) => a.fastestMs! - b.fastestMs!)[0];
-    this.result = {
+    this.conclude({
       mode, reason, loserId,
       winnerId: mode === 'score' || mode === 'lives' ? rows[0]?.id ?? null : null,
       turns: this.turn,
       fastest: quickest ? { ms: quickest.fastestMs!, playerId: quickest.id } : null,
       leaderboard: rows,
-    };
+    });
+  }
+
+  conclude(result: RoundResult) {
+    this.stopTimers();
+    this.state = 'ROUND_OVER';
+    this.result = result;
     this.touch();
     this.broadcast('game:over', this.result);
     this.sync();
@@ -412,6 +443,7 @@ export class Room {
       })),
       turn: this.turn, targets: this.targets.map((t) => this.spawnEvent(t)),
       timeLeftMs: this.timeLeft(), countdown: this.countdown, result: this.result,
+      memory: this.engine?.view() ?? null,
     };
   }
 
@@ -432,12 +464,13 @@ export class Room {
 
   connected() { return [...this.players.values()].filter((p) => p.socketId); }
   /** Phones that can light up. Eliminated players' phones still count as board tiles. */
-  private devices() { return this.connected().filter((p) => p.inRound); }
-  private alive() { return [...this.players.values()].filter((p) => p.inRound && p.lives > 0); }
+  devices() { return this.connected().filter((p) => p.inRound); }
+  roster() { return [...this.players.values()].filter((p) => p.inRound); }
+  alive() { return this.roster().filter((p) => p.lives > 0); }
   private inPlay() { return this.state !== 'LOBBY' && this.state !== 'ROUND_OVER'; }
   private canEditSeat(p: Player) { return !p.inRound || !this.inPlay(); }
   private bySession(sessionId: string) { return [...this.players.values()].find((p) => p.sessionId === sessionId); }
-  private touch() { this.lastActivityAt = Date.now(); }
+  touch() { this.lastActivityAt = Date.now(); }
   private timeLeft() { return this.endsAt === null ? null : Math.max(0, this.endsAt - Date.now()); }
 
   private defaultName() {
@@ -455,6 +488,8 @@ export class Room {
   private clearTargets() { for (const t of this.targets) this.dropTarget(t); }
 
   private stopTimers() {
+    this.engine?.stop();
+    this.engine = null;
     this.clearTargets();
     clearTimeout(this.phaseTimer);
     clearTimeout(this.clockTimer);

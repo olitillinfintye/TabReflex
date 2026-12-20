@@ -1,4 +1,4 @@
-import { Heart, RotateCcw, X } from 'lucide-react';
+import { Bomb, Brain, Heart, RotateCcw, X } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { iconInfo } from '../shared/icons.ts';
 import { START_LIVES } from '../shared/rules.ts';
@@ -22,7 +22,7 @@ export function Countdown({ room, self }: { room: RoomSnapshot; self: PublicPlay
       <div className="countdown">
         <div className="strap">{room.roomId ? 'Phones flat on the table!' : 'Solo practice'}</div>
         <div className="splat" key={n}><b>{n}!</b></div>
-        {self.iconId && <div className="watch"><HeroIcon id={self.iconId} dark={false} /> Watch for {iconInfo(self.iconId).label}!</div>}
+        {room.memory ? <div className="watch"><Brain /> Memory Match!</div> : self.iconId && <div className="watch"><HeroIcon id={self.iconId} dark={false} /> Watch for {iconInfo(self.iconId).label}!</div>}
       </div>
     </div>
   );
@@ -125,21 +125,11 @@ function Idle({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
 }
 
 export function Over({ room, result }: { room: RoomSnapshot; result: RoundResult }) {
-  const { me } = useGame();
-  // Hands are still flying when the bomb goes off, so the buttons arrive a moment later.
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    const t = setTimeout(() => setArmed(true), 1200);
-    return () => clearTimeout(t);
-  }, []);
-
   const find = (id?: string | null) => result.leaderboard.find((r) => r.id === id);
   const solo = !room.roomId;
   const winner = find(result.winnerId);
   const star = winner ?? find(result.loserId);
   const quick = find(result.fastest?.playerId);
-  const ready = room.players.filter((p) => p.ready && p.connection === 'CONNECTED').length;
-  const canStart = solo || ready > 1;
 
   return (
     <section className="over" style={tint(star ? iconInfo(star.iconId).color : '#f22b15')}>
@@ -172,17 +162,40 @@ export function Over({ room, result }: { room: RoomSnapshot; result: RoundResult
             ))}
           </ol>
         )}
-        <div className={`buttons ${armed ? 'armed' : ''}`} inert={!armed}>
-          {room.hostId === me ? (
-            <>
-              <button className="btn yellow wide" disabled={!canStart} onClick={() => { playClick(); actions.start(); }}>
-                {canStart ? <><RotateCcw />{solo ? 'Try again' : 'Rematch'}</> : 'Waiting for players'}
-              </button>
-              <button className="plain" onClick={() => { playClick(); actions.reset(); }}>{solo ? 'Change icon' : 'Back to lobby'}</button>
-            </>
-          ) : <p>Waiting for the host…</p>}
-        </div>
+        <HostButtons room={room} />
       </div>
     </section>
+  );
+}
+
+/** Rematch, switch game, back to lobby. Shared by both games. */
+export function HostButtons({ room }: { room: RoomSnapshot }) {
+  const { me } = useGame();
+  // Hands are still flying when a round ends, so the buttons arrive a moment later.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setArmed(true), 1200);
+    return () => clearTimeout(t);
+  }, []);
+  const solo = !room.roomId;
+  const memory = !!room.result?.memory;
+  const canStart = solo || room.players.filter((p) => p.ready && p.connection === 'CONNECTED').length > 1;
+
+  return (
+    <div className={`buttons ${armed ? 'armed' : ''}`} inert={!armed}>
+      {room.hostId !== me ? <p>Waiting for the host…</p> : (
+        <>
+          <button className="btn yellow wide" disabled={!canStart} onClick={() => { playClick(); actions.start(); }}>
+            {canStart ? <><RotateCcw />{solo ? 'Try again' : 'Rematch'}</> : 'Waiting for players'}
+          </button>
+          {!solo && canStart && (
+            <button className="btn swap wide" onClick={() => { playClick(); actions.switchGame(memory ? 'reflex' : 'memory'); }}>
+              {memory ? <><Bomb />Play Reflex</> : <><Brain />Play Memory</>}
+            </button>
+          )}
+          <button className="plain" onClick={() => { playClick(); actions.reset(); }}>{solo ? 'Change icon' : 'Back to lobby'}</button>
+        </>
+      )}
+    </div>
   );
 }

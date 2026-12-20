@@ -1,4 +1,4 @@
-import { Check, Copy, Crown, Gamepad2, Play, QrCode, RotateCcw, Star, Users } from 'lucide-react';
+import { Bomb, Brain, Check, Copy, Crown, Gamepad2, Play, QrCode, RotateCcw, Star, Users } from 'lucide-react';
 import { useState } from 'react';
 import { ICONS, iconInfo } from '../shared/icons.ts';
 import { CODE_LENGTH, HIGH_PING_MS, MAX_PLAYERS, MIN_PLAYERS, normaliseCode } from '../shared/rules.ts';
@@ -73,6 +73,19 @@ export function Lobby({ room, self, open }: { room: RoomSnapshot; self: PublicPl
             </>
           )}
         </div>
+        {!solo && (
+          <div className="games" role="group" aria-label="Game">
+            {([['reflex', 'Reflex', Bomb], ['memory', 'Memory', Brain]] as const).map(([id, text, Icon]) => (
+              <button
+                key={id} className={`game ${id}`} aria-pressed={room.config.game === id}
+                disabled={room.hostId !== self.id || room.state !== 'LOBBY'}
+                onClick={() => { playClick(); actions.setConfig({ game: id }); }}
+              >
+                <Icon />{text}
+              </button>
+            ))}
+          </div>
+        )}
         <h2>Pick your icon!</h2>
         {solo ? (
           <>
@@ -115,7 +128,6 @@ function Table({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
   const between = room.state === 'LOBBY' || room.state === 'ROUND_OVER';
   const ready = room.players.filter((p) => p.ready && p.connection === 'CONNECTED').length;
   const everyone = room.players.every((p) => p.ready);
-  const { mode, misTapPolicy } = room.config;
 
   return (
     <>
@@ -162,6 +174,14 @@ function Table({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
         {!wakeLockSupported && <><br />Tip: set your phone’s auto-lock to 2 minutes or more.</>}
       </p>
 
+      {room.config.game === 'memory' ? <MemoryRules room={room} host={host} /> : <ReflexRules room={room} host={host} />}
+    </>
+  );
+}
+
+function ReflexRules({ room, host }: { room: RoomSnapshot; host: boolean }) {
+  const { mode, misTapPolicy } = room.config;
+  return (
       <div className="mode">
         <div className="heading"><span>Game mode</span><span>{!host && MODES[mode].name}</span></div>
         {host && room.state === 'LOBBY' && (
@@ -181,6 +201,36 @@ function Table({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
         )}
         <p>{misTapPolicy === 'strict' ? 'Strict: touching a dark phone counts as a miss for the burning icon.' : 'Forgiving: touching a dark phone does nothing.'}</p>
       </div>
-    </>
+  );
+}
+
+function Choice<T extends string | number | boolean>({ label, value, options, blue, pick }: {
+  label: string; value: T; options: [T, string][]; blue?: boolean; pick: (v: T) => void;
+}) {
+  return (
+    <div className="chips" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={text} className={`chip ${blue ? 'blue' : ''}`} aria-pressed={value === v} onClick={() => { playClick(); pick(v); }}>{text}</button>
+      ))}
+    </div>
+  );
+}
+
+function MemoryRules({ room, host }: { room: RoomSnapshot; host: boolean }) {
+  const { memoryMode, memoryRounds, memoryStart, memoryTimed } = room.config;
+  const edit = host && room.state === 'LOBBY';
+  const last = memoryMode === 'elimination';
+  return (
+    <div className="mode">
+      <div className="heading"><span>Memory rules</span><span>{!edit && (last ? 'Last hero' : `${memoryRounds} rounds`)}</span></div>
+      {edit && <Choice label="How to win" value={memoryMode} options={[['elimination', 'Last hero'], ['marathon', 'Marathon']]} pick={(v) => actions.setConfig({ memoryMode: v })} />}
+      <p>{last ? 'One mistake and you’re out. The last hero standing wins!' : `Everyone plays ${memoryRounds} rounds. Most points wins!`}</p>
+      {edit && !last && (
+        <Choice label="Rounds" value={memoryRounds} options={[[3, '3 rounds'], [5, '5'], [7, '7'], [10, '10']]} pick={(v) => actions.setConfig({ memoryRounds: v })} />
+      )}
+      {edit && <Choice blue label="Time per tap" value={memoryTimed} options={[[true, 'Timed'], [false, 'Relaxed']]} pick={(v) => actions.setConfig({ memoryTimed: v })} />}
+      {edit && <Choice blue label="First pattern" value={memoryStart} options={[[3, 'Start at 3'], [4, 'Start at 4']]} pick={(v) => actions.setConfig({ memoryStart: v })} />}
+      <p>Patterns start at {memoryStart} steps and grow every round. {memoryTimed ? 'About 4 seconds per tap.' : 'No time limit.'}</p>
+    </div>
   );
 }

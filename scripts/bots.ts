@@ -38,5 +38,16 @@ for (let i = 0; i < Number(count); i++) {
     if (e.deviceId !== me || Math.random() < Number(miss)) return;
     setTimeout(() => s.emit('game:tap', { sequenceId: e.sequenceId }), Math.min(e.visualMs * 0.85, 300 + Math.random() * 400));
   });
+  // Memory Match: each bot taps its own phone when the pattern calls for it, whoever's turn it is.
+  let pattern: string[] = [];
+  const tapIfNext = (step: number, turnId: number, wait: number) => {
+    if (pattern[step] === me || Math.random() < Number(miss) / 4) {
+      setTimeout(() => s.emit('game:tap', { sequenceId: turnId }), wait);
+    }
+  };
+  s.on('memory:turn_announce', () => { pattern = []; });
+  s.on('memory:playback_step', (e: { step: number; deviceId: string }) => { pattern[e.step] = e.deviceId; });
+  s.on('memory:recall_start', (e: { turnId: number }) => tapIfNext(0, e.turnId, 900));
+  s.on('memory:step_hit', (e: { step: number; turnId: number }) => tapIfNext(e.step, e.turnId, 550));
   s.on('room:closed', () => process.exit(0));
 }

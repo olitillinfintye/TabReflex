@@ -1,4 +1,4 @@
-import { Bomb, CircleHelp, Copy, Hand, House, LogOut, Maximize, Minimize, Smartphone, Users, Volume2, VolumeX, X } from 'lucide-react';
+import { Bomb, Brain, CircleHelp, Copy, Hand, House, LogOut, Maximize, Minimize, Smartphone, Users, Volume2, VolumeX, X } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { muted, playClick, setMuted, unlockAudio } from './audio.ts';
@@ -61,6 +61,7 @@ const RULES = [
   { Icon: Smartphone, title: 'Pick your icon', body: 'Every icon has one owner. Choose yours, tap Ready and lay all phones face up within reach.' },
   { Icon: Hand, title: 'Watch every phone', body: 'Your icon can appear on any screen. Tap that phone before the ring runs out. Let others tap theirs.' },
   { Icon: Bomb, title: 'Beat the fuse', body: 'Each hit speeds up the game. In Bomb mode, one missed icon ends the round for everyone.' },
+  { Icon: Brain, title: 'Or play Memory Match', body: 'Phones flash in order. When your name comes up, tap them back in the same order. Patterns grow every round.' },
 ];
 
 export function Dialogs({ popup, close }: { popup: Popup; close: () => void }) {
