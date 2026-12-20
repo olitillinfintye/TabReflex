@@ -60,7 +60,7 @@ const RULES = [
   { Icon: Users, title: 'Gather your crew', body: 'Host a table and share the code or QR. Each of the 2–10 players joins on their own phone.' },
   { Icon: Smartphone, title: 'Pick your icon', body: 'Every icon has one owner. Choose yours, tap Ready and lay all phones face up within reach.' },
   { Icon: Hand, title: 'Watch every phone', body: 'Your icon can appear on any screen. Tap that phone before the ring runs out. Let others tap theirs.' },
-  { Icon: Bomb, title: 'Beat the fuse', body: 'Each hit speeds up the game. In Bomb mode, one missed icon ends the round for everyone.' },
+  { Icon: Bomb, title: 'Beat the fuse', body: 'Each hit speeds up the game. In Bomb mode, one missed icon ends the round for everyone. The host can mix up to three modes.' },
   { Icon: Brain, title: 'Or play Memory Match', body: 'Phones flash in order. When your name comes up, tap them back in the same order. Patterns grow every round.' },
 ];
 

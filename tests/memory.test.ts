@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MEMORY_TIMING as T, MemoryGame, makeSequence } from '../server/memory.ts';
 import { Room, TIMING } from '../server/room.ts';
 import { ICONS } from '../shared/icons.ts';
-import { memoryPace } from '../shared/rules.ts';
+import { MAX_TRAVEL_MS, memoryPace } from '../shared/rules.ts';
 import type { Config, RoomState } from '../shared/types.ts';
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -18,6 +18,7 @@ function match(n: number, config: Partial<Config> = {}) {
     ids.push(res.player.id);
     room.selectIcon(ids[i], ICONS[i].id);
     room.setReady(ids[i], true);
+    room.setPing(ids[i], 20);
   }
   expect(room.setConfig(ids[0], { game: 'memory', ...config }).ok).toBe(true);
   expect(room.start(ids[0]).ok).toBe(true);
@@ -128,7 +129,7 @@ describe('recall', () => {
     timed.tap();
     vi.advanceTimersByTime(4000); // the clock restarted
     expect(timed.room.state).toBe('PLAYER_RECALL');
-    vi.advanceTimersByTime(700);
+    vi.advanceTimersByTime(500 + MAX_TRAVEL_MS);
     expect(timed.room.state).toBe('TURN_MISS');
     expect(timed.of('memory:turn_result')[0]).toMatchObject({ reason: 'TIMEOUT', out: true });
 
@@ -159,7 +160,7 @@ describe('matches', () => {
     until('TURN_ANNOUNCE');
     blunder();
     until('ROUND_OVER');
-    expect(room.result).toMatchObject({ mode: 'memory', reason: 'LAST_STANDING' });
+    expect(room.result).toMatchObject({ modes: [], reason: 'LAST_STANDING' });
     expect(room.result!.leaderboard.at(-1)!.id).toBe(out);
     expect(room.players.get(room.result!.winnerId!)!.lives).toBeGreaterThan(0);
     expect(room.result!.leaderboard).toHaveLength(ids.length);
@@ -188,7 +189,7 @@ describe('matches', () => {
     const turns = of('memory:turn_announce').length;
     until('ACTIVE_SPAWN');
     until('ROUND_OVER');
-    expect(room.result!.mode).toBe('bomb');
+    expect(room.result!.modes).toEqual(['bomb']);
     expect(of('memory:turn_announce')).toHaveLength(turns);
     room.setConfig(ids[0], { game: 'memory' });
     room.start(ids[0]);

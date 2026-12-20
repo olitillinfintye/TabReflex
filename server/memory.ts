@@ -1,7 +1,7 @@
 import {
-  GRACE_MS, MEMORY_MIN_PHONES, MEMORY_POINTS, NOTES, memoryPace, shuffled,
+  MAX_TRAVEL_MS, MEMORY_MIN_PHONES, MEMORY_POINTS, NOTES, TAP_SLACK_MS, memoryPace, shuffled,
 } from '../shared/rules.ts';
-import type { LeaderboardRow, MemoryView, TurnResult } from '../shared/types.ts';
+import type { LeaderboardRow, MemoryView, TapTiming, TurnResult } from '../shared/types.ts';
 import type { Player, Room } from './room.ts';
 import { weightedPick, type Rng } from './rng.ts';
 
@@ -17,15 +17,19 @@ export const MEMORY_TIMING = {
   success: 1600,
   miss: 1800,
   reconnect: 5000,
-  /** Two phones have two connections, so quick taps can arrive in the wrong order. Wait before calling a miss. */
+  /** Two phones have two connections, so quick taps can arrive in the wrong order. Wait at least this long before
+   * calling a miss, and longer if the phone that should have been tapped is slow. */
   reorder: 150,
+  reorderMax: 600,
 };
 
 /** What a game mode must provide to run at a table. The room keeps seats, icons, host and connections. */
 export interface GameEngine {
   begin(): void;
   /** `turnId` is the turn that phone believed was running. */
-  tap(deviceId: string, turnId: unknown): void;
+  tap(deviceId: string, turnId: unknown, timing: TapTiming): void;
+  /** That phone's timer for `step` ran out with no tap. */
+  expired(deviceId: string, turnId: unknown, step: unknown): void;
   phoneLost(playerId: string): void;
   phoneBack(): void;
   stop(): void;
@@ -59,8 +63,10 @@ export class MemoryGame implements GameEngine {
   private recallMs: number | null = null;
   private deadline: number | null = null;
   private armedAt = 0;
-  /** A tap that looks wrong, held briefly in case the right one is still on its way. */
-  private held: string | null = null;
+  /** Taps that look wrong, held briefly in case the right one is still on its way. */
+  private held: string[] = [];
+  /** Phones whose timer for this step has run out. */
+  private spent = new Set<string>();
   /** After a pause: replay this player's turn, or move on to the next player. */
   private resume: 'turn' | 'next' = 'turn';
   private timer?: NodeJS.Timeout;
@@ -81,7 +87,8 @@ export class MemoryGame implements GameEngine {
   stop() {
     clearTimeout(this.timer);
     clearTimeout(this.heldTimer);
-    this.held = null;
+    this.held = [];
+    this.spent.clear();
     this.deadline = null;
   }
 
@@ -145,24 +152,44 @@ export class MemoryGame implements GameEngine {
     if (this.recallMs === null) return;
     const ms = this.recallMs + extra;
     this.deadline = Date.now() + ms;
-    this.after(ms + GRACE_MS, () => this.miss('TIMEOUT'));
+    this.spent.clear();
+    this.after(ms + MAX_TRAVEL_MS, () => this.timeUp());
   }
 
-  tap(deviceId: string, turnId: unknown) {
+  private timeUp() { this.miss(this.held.length ? 'WRONG_PHONE' : 'TIMEOUT'); }
+
+  /** Any phone may have the last tap on its way, so wait until all of them say they do not. */
+  expired(deviceId: string, turnId: unknown, step: unknown) {
+    if (this.deadline === null || turnId !== this.turnId || step !== this.step || Date.now() < this.deadline) return;
+    this.spent.add(deviceId);
+    if (this.room.devices().every((p) => this.spent.has(p.id))) this.timeUp();
+  }
+
+  tap(deviceId: string, turnId: unknown, timing: TapTiming = {}) {
     if (this.room.state !== 'PLAYER_RECALL' || turnId !== this.turnId || Date.now() < this.armedAt) return;
     if (this.step >= this.sequence.length || !(deviceId in this.notes)) return;
+    if (this.deadline !== null && !((timing.step ?? this.step) < this.step)) {
+      const left = timing.left ?? this.deadline - Date.now() + this.room.travel(deviceId);
+      if (left < -TAP_SLACK_MS) return; // the finger landed after that phone's timer ran out
+    }
     if (deviceId !== this.sequence[this.step]) {
-      if (this.held) return this.miss('WRONG_PHONE');
-      this.held = deviceId;
-      this.heldTimer = setTimeout(() => this.miss('WRONG_PHONE'), MEMORY_TIMING.reorder);
+      this.held.push(deviceId);
+      if (this.step + this.held.length >= this.sequence.length) return this.miss('WRONG_PHONE'); // no room left for the right one
+      if (this.held.length === 1) this.awaitRight();
       return;
     }
     this.hit();
-    if (this.held !== null && this.held === this.sequence[this.step]) {
-      clearTimeout(this.heldTimer);
-      this.held = null;
+    for (let i; (i = this.held.indexOf(this.sequence[this.step])) >= 0;) {
+      this.held.splice(i, 1);
       this.hit();
     }
+    clearTimeout(this.heldTimer);
+    if (this.held.length && this.step < this.sequence.length) this.awaitRight();
+  }
+
+  private awaitRight() {
+    const wait = Math.max(MEMORY_TIMING.reorder, Math.min(MEMORY_TIMING.reorderMax, this.room.travel(this.sequence[this.step])));
+    this.heldTimer = setTimeout(() => this.miss('WRONG_PHONE'), wait);
   }
 
   private hit() {
@@ -180,7 +207,7 @@ export class MemoryGame implements GameEngine {
   }
 
   private success() {
-    if (this.held) return this.miss('WRONG_PHONE'); // an extra tap landed before the last right one
+    if (this.held.length) return this.miss('WRONG_PHONE'); // an extra tap landed before the last right one
     const player = this.active!;
     const steps = this.sequence.length;
     player.longest = Math.max(player.longest, steps);
@@ -265,7 +292,7 @@ export class MemoryGame implements GameEngine {
     played.sort((a, b) => (main(a) === main(b) ? 0 : main(b) - main(a)) || b.longest - a.longest || b.hits - a.hits);
     const last = this.elimination ? this.round : Math.min(this.round, this.room.config.memoryRounds);
     this.room.conclude({
-      mode: 'memory', reason: this.elimination ? 'LAST_STANDING' : 'ROUNDS_DONE', loserId: null, winnerId: played[0]?.id ?? null,
+      modes: [], reason: this.elimination ? 'LAST_STANDING' : 'ROUNDS_DONE', loserId: null, winnerId: played[0]?.id ?? null,
       turns: this.turnId, fastest: null, leaderboard: played.map(row),
       memory: { variant: this.room.config.memoryMode, rounds: last, longest: Math.max(0, ...played.map((p) => p.longest)) },
     });

@@ -4,6 +4,7 @@
  */
 import { io } from 'socket.io-client';
 import { ICONS } from '../shared/icons.ts';
+import { EXPIRE_MS } from '../shared/rules.ts';
 import type { SpawnEvent } from '../shared/types.ts';
 
 const [code, count = '3', miss = '0.02', url = 'http://localhost:3000'] = process.argv.slice(2);
@@ -35,8 +36,13 @@ for (let i = 0; i < Number(count); i++) {
   };
   s.on('net:ping', (cb: () => void) => cb());
   s.on('game:spawn', (e: SpawnEvent) => {
-    if (e.deviceId !== me || Math.random() < Number(miss)) return;
-    setTimeout(() => s.emit('game:tap', { sequenceId: e.sequenceId }), Math.min(e.visualMs * 0.85, 300 + Math.random() * 400));
+    if (e.deviceId !== me) return;
+    const at = Math.min(e.visualMs * 0.85, 300 + Math.random() * 400);
+    if (Math.random() < Number(miss) || at > e.limitMs) {
+      setTimeout(() => s.emit('game:expired', { sequenceId: e.sequenceId }), e.limitMs + EXPIRE_MS);
+      return;
+    }
+    setTimeout(() => s.emit('game:tap', { sequenceId: e.sequenceId, at }), at);
   });
   // Memory Match: each bot taps its own phone when the pattern calls for it, whoever's turn it is.
   let pattern: string[] = [];

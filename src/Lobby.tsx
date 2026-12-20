@@ -1,7 +1,7 @@
 import { Bomb, Brain, Check, Copy, Crown, Gamepad2, Play, QrCode, RotateCcw, Star, Users } from 'lucide-react';
 import { useState } from 'react';
 import { ICONS, iconInfo } from '../shared/icons.ts';
-import { CODE_LENGTH, HIGH_PING_MS, MAX_PLAYERS, MIN_PLAYERS, normaliseCode } from '../shared/rules.ts';
+import { CODE_LENGTH, HIGH_PING_MS, MAX_MODES, MAX_PLAYERS, MIN_PLAYERS, normaliseCode } from '../shared/rules.ts';
 import type { Mode, PublicPlayer, RoomSnapshot } from '../shared/types.ts';
 import logo from './assets/tap.webp';
 import { playClick } from './audio.ts';
@@ -16,6 +16,18 @@ const MODES: Record<Mode, { name: string; blurb: string }> = {
   score: { name: 'Score', blurb: '60 seconds. Faster taps earn more. Golden icons pay double!' },
   chaos: { name: 'Chaos', blurb: 'Bomb rules, but after turn 10 two icons burn at once!' },
 };
+
+/** Explains any mix of modes in plain words. */
+function explain(modes: Mode[]) {
+  if (modes.length === 1) return MODES[modes[0]].blurb;
+  const [bomb, lives, score, chaos] = (['bomb', 'lives', 'score', 'chaos'] as const).map((m) => modes.includes(m));
+  return [
+    lives ? (bomb ? 'Three hearts each. The first to lose them all ends the round!' : 'Three hearts each. Lose them all and you’re out.')
+      : (bomb || !score) && 'One miss ends the round!',
+    score && `Most points within 60 seconds wins${lives || bomb ? ', but only if you’re still in' : ''}.`,
+    chaos && 'After turn 10, two icons burn at once!',
+  ].filter(Boolean).join(' ');
+}
 
 export function Home() {
   const { online } = useGame();
@@ -180,18 +192,26 @@ function Table({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
 }
 
 function ReflexRules({ room, host }: { room: RoomSnapshot; host: boolean }) {
-  const { mode, misTapPolicy } = room.config;
+  const { modes, misTapPolicy } = room.config;
+  const edit = host && room.state === 'LOBBY';
+  const toggle = (m: Mode) => {
+    playClick();
+    const next = modes.includes(m) ? modes.filter((x) => x !== m) : [...modes, m];
+    if (!next.length) return toast('Keep at least one mode.');
+    if (next.length > MAX_MODES) return toast(`Pick up to ${MAX_MODES} modes. Turn one off first.`);
+    actions.setConfig({ modes: next });
+  };
   return (
       <div className="mode">
-        <div className="heading"><span>Game mode</span><span>{!host && MODES[mode].name}</span></div>
+        <div className="heading"><span>Game mode</span><span>{edit ? `Mix up to ${MAX_MODES}` : modes.map((m) => MODES[m].name).join(' + ')}</span></div>
         {host && room.state === 'LOBBY' && (
           <div className="chips" role="group" aria-label="Game mode">
             {(Object.keys(MODES) as Mode[]).map((m) => (
-              <button key={m} className="chip" aria-pressed={mode === m} onClick={() => { playClick(); actions.setConfig({ mode: m }); }}>{MODES[m].name}</button>
+              <button key={m} className="chip" aria-pressed={modes.includes(m)} onClick={() => toggle(m)}>{MODES[m].name}</button>
             ))}
           </div>
         )}
-        <p>{MODES[mode].blurb}</p>
+        <p>{explain(modes)}</p>
         {host && room.state === 'LOBBY' && (
           <div className="chips" role="group" aria-label="Wrong taps">
             {(['forgiving', 'strict'] as const).map((v) => (

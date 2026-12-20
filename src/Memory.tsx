@@ -28,7 +28,7 @@ export function MemoryBoard({ room, self }: { room: RoomSnapshot; self: PublicPl
     <div
       className="arena memory" role="button" style={tint(active?.iconId ? iconInfo(active.iconId).color : '#536686')}
       aria-label={room.state === 'PLAYER_RECALL' ? 'Tap if this phone is next' : 'Watch the pattern'}
-      onPointerDown={(e) => { e.preventDefault(); actions.tapMemory(); }}
+      onPointerDown={(e) => { e.preventDefault(); actions.tapMemory(e.timeStamp); }}
     >
       <Screen room={room} game={game} active={active} self={self} />
       {flash && active?.iconId && (

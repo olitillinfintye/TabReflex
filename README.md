@@ -36,7 +36,15 @@ Screens can only be kept awake over HTTPS. On home Wi-Fi, set each phone's auto-
 - **3 Lives**: a miss costs a heart; the last player standing wins.
 - **Score**: 60 seconds, 100–300 points per hit, golden icons pay double, a miss costs 100.
 - **Chaos**: Bomb rules, with two icons at once after turn 10.
+- The host can play one mode or mix up to three:
+  - with **3 Lives**, a miss costs a heart instead of ending the round; add **Bomb** and the first player to lose all three ends it;
+  - with **Score**, the most points wins, but a player who blew up or ran out of hearts ranks below everyone still in;
+  - **Chaos** adds double icons. It already includes Bomb's one-miss rule, so Bomb + Chaos plays like Chaos.
 - **Strict** taps: touching a dark phone counts as a miss for the player whose icon is burning, because a phone cannot tell whose finger it was.
+
+### Slow connections
+
+A tap is judged by when the finger landed, on the clock of the phone it landed on. When a ring ends untapped, that phone tells the server, which waits up to 0.8 seconds (`MAX_TRAVEL_MS`) for a tap or that message. Reaction times leave out the network delay, limited by the phone's measured ping so a doctored client cannot claim impossible speeds.
 
 ### Memory Match
 
@@ -54,7 +62,7 @@ The host switches games with the tabs at the top of the lobby, or with one butto
 Import the repository; `vercel.json` holds all the settings. Vercel serves the app and runs `api/server.ts` as the game server.
 
 - Tables live in the memory of one function instance. Vercel may send phones to different instances, mostly when several join at once, so the app retries up to 5 times before it shows "No table with that code". A guarantee would need a shared store such as Redis.
-- The server runs in Paris (`cdg1`). Set `regions` in `vercel.json` to the region nearest your players: a slow connection eats into their reaction time.
+- The server runs in Paris (`cdg1`). Set `regions` in `vercel.json` to the region nearest your players: icons reach distant phones late, although each player still gets the full ring.
 - Vercel closes every connection after 5 minutes. The app renews its connection between rounds to avoid a cut during play.
 - A new deployment can close open tables.
 

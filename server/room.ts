@@ -1,9 +1,10 @@
 import { isIconId, type IconId } from '../shared/icons.ts';
 import {
-  CHAOS_AFTER_TURN, COUNTDOWN_FROM, GRACE_MS, MAX_PLAYERS, MIN_PLAYERS, SCORE_ROUND_MS, START_LIVES, fuseMs,
+  CHAOS_AFTER_TURN, COUNTDOWN_FROM, MAX_MODES, MAX_PLAYERS, MAX_TRAVEL_MS, MIN_PLAYERS, SCORE_ROUND_MS, START_LIVES, TAP_SLACK_MS, fuseMs,
 } from '../shared/rules.ts';
 import type {
   Ack, Config, LeaderboardRow, Mode, PublicPlayer, RoomSnapshot, RoomState, RoundResult, ServerToClient, SpawnEvent,
+  TapTiming,
 } from '../shared/types.ts';
 import { MemoryGame, type GameEngine } from './memory.ts';
 import { deviceWeight, playerWeight, weightedPick, type Rng } from './rng.ts';
@@ -41,6 +42,8 @@ export interface Player {
   lastSeenSpawn: number;
   defusedAt: number;
   pingMs: number | null;
+  /** The last few round trips. */
+  pings: number[];
   dropTimer?: NodeJS.Timeout;
 }
 
@@ -51,6 +54,7 @@ interface Target {
   iconId: IconId;
   golden: boolean;
   visualMs: number;
+  limitMs: number;
   spawnedAt: number;
   timer: NodeJS.Timeout;
 }
@@ -63,7 +67,7 @@ let nextPlayerId = 1;
 export class Room {
   state: RoomState = 'LOBBY';
   config: Config = {
-    game: 'reflex', mode: 'bomb', misTapPolicy: 'forgiving',
+    game: 'reflex', modes: ['bomb'], misTapPolicy: 'forgiving',
     memoryMode: 'elimination', memoryRounds: 5, memoryStart: 3, memoryTimed: true,
   };
   players = new Map<string, Player>();
@@ -83,6 +87,8 @@ export class Room {
   private lastPlayerId: string | null = null;
   private countdown: number | null = null;
   private endsAt: number | null = null;
+  /** Score time is up, but a tap made before the end may still be on its way. */
+  private closing = false;
   private phaseTimer?: NodeJS.Timeout;
   private clockTimer?: NodeJS.Timeout;
   private hostTimer?: NodeJS.Timeout;
@@ -109,7 +115,7 @@ export class Room {
       player = {
         id: `p${nextPlayerId++}`, sessionId, socketId, name: name || this.defaultName(), iconId: null, ready: false,
         inRound: false, lives: START_LIVES, score: 0, hits: 0, totalMs: 0, fastestMs: null, lastSeenSpawn: 0,
-        defusedAt: 0, misses: 0, longest: 0, outAt: Infinity, pingMs: null,
+        defusedAt: 0, misses: 0, longest: 0, outAt: Infinity, pingMs: null, pings: [],
       };
       this.players.set(player.id, player);
     }
@@ -127,6 +133,7 @@ export class Room {
     if (!player || player.socketId !== socketId) return; // already reconnected on a newer socket
     player.socketId = null;
     player.pingMs = null;
+    player.pings = [];
     clearTimeout(player.dropTimer);
     player.dropTimer = setTimeout(() => this.remove(playerId), TIMING.seatHold);
     if (playerId === this.hostId) {
@@ -160,7 +167,7 @@ export class Room {
     else if (this.inPlay()) {
       if (this.devices().length < MIN_PLAYERS) {
         return this.abandon('Round stopped: at least 2 connected phones are needed.');
-      } else if (this.config.mode === 'lives' && this.alive().length < 2) {
+      } else if (this.has('lives') && this.alive().length < 2) {
         this.finish('LAST_STANDING', null);
         return;
       } else {
@@ -216,8 +223,11 @@ export class Room {
   setConfig(playerId: string, patch: Partial<Config> | null | undefined): Ack {
     if (playerId !== this.hostId) return fail('Only the host can change the rules.');
     if (this.inPlay()) return fail('Rules can only change between rounds.');
-    const modes: Mode[] = ['bomb', 'lives', 'score', 'chaos'];
-    if (patch?.mode && modes.includes(patch.mode)) this.config.mode = patch.mode;
+    if (Array.isArray(patch?.modes)) {
+      const picked = (['bomb', 'lives', 'score', 'chaos'] as Mode[]).filter((m) => patch.modes!.includes(m));
+      if (picked.length < 1 || picked.length > MAX_MODES) return fail(`Pick 1 to ${MAX_MODES} modes.`);
+      this.config.modes = picked;
+    }
     if (patch?.misTapPolicy === 'forgiving' || patch?.misTapPolicy === 'strict') this.config.misTapPolicy = patch.misTapPolicy;
     if (patch?.game === 'reflex' || patch?.game === 'memory') this.config.game = patch.game;
     if (patch?.memoryMode === 'elimination' || patch?.memoryMode === 'marathon') this.config.memoryMode = patch.memoryMode;
@@ -232,7 +242,15 @@ export class Room {
 
   setPing(playerId: string, ms: number) {
     const p = this.players.get(playerId);
-    if (p) p.pingMs = ms;
+    if (!p) return;
+    p.pingMs = ms;
+    p.pings = [...p.pings, ms].slice(-5);
+  }
+
+  /** A cautious guess at how long news takes to reach this phone and come back. */
+  travel(playerId: string) {
+    const pings = this.players.get(playerId)?.pings ?? [];
+    return Math.min(MAX_TRAVEL_MS, pings.length ? Math.max(...pings) : 300);
   }
 
   // ---------- round flow ----------
@@ -283,9 +301,12 @@ export class Room {
       if (this.countdown! > 0) return this.tickCountdown();
       this.countdown = null;
       if (this.engine) return this.engine.begin();
-      if (this.config.mode === 'score') {
+      if (this.has('score')) {
         this.endsAt = Date.now() + SCORE_ROUND_MS;
-        this.clockTimer = setTimeout(() => this.finish('TIME_UP', null), SCORE_ROUND_MS);
+        this.clockTimer = setTimeout(() => {
+          this.closing = true;
+          if (!this.targets.length) this.finish('TIME_UP', null);
+        }, SCORE_ROUND_MS);
       }
       this.goSpawnDelay();
       this.sync();
@@ -295,6 +316,7 @@ export class Room {
   /** A random pause, so players cannot tap blindly in rhythm. */
   private goSpawnDelay(ms = 200 + this.rng() * 300) {
     clearTimeout(this.phaseTimer);
+    if (this.closing) return this.finish('TIME_UP', null);
     this.state = 'SPAWN_DELAY';
     this.phaseTimer = setTimeout(() => this.spawnWave(), ms);
   }
@@ -302,7 +324,7 @@ export class Room {
   private spawnWave() {
     this.state = 'ACTIVE_SPAWN';
     this.touch();
-    const pair = this.config.mode === 'chaos' && this.turn >= CHAOS_AFTER_TURN;
+    const pair = this.has('chaos') && this.turn >= CHAOS_AFTER_TURN;
     this.spawn(pair ? 1.15 : 1);
     if (pair) this.spawn(1.4); // the second fuse runs a little longer so both can be reached
   }
@@ -321,43 +343,63 @@ export class Room {
     const player = weightedPick(
       pool, (p) => playerWeight(seq - 1 - p.lastSeenSpawn, p.id === this.lastPlayerId), this.rng,
     );
-    const golden = this.config.mode === 'score' && this.rng() < 0.12;
-    const visualMs = Math.round(fuseMs(this.config.mode, this.level) * stretch * (golden ? 0.85 : 1));
+    const golden = this.has('score') && this.rng() < 0.12;
+    const visualMs = Math.round(fuseMs(this.has('score') ? 'score' : 'bomb', this.level) * stretch * (golden ? 0.85 : 1));
 
     player.lastSeenSpawn = seq;
     this.lastPlayerId = player.id;
     this.recentDevices = [...this.recentDevices, device.id].slice(-5);
 
+    const limitMs = Math.min(visualMs, this.timeLeft() ?? Infinity);
     const target: Target = {
-      seq, deviceId: device.id, playerId: player.id, iconId: player.iconId!, golden, visualMs, spawnedAt: Date.now(),
-      timer: setTimeout(() => this.miss(player.id, 'TIMEOUT'), visualMs + GRACE_MS),
+      seq, deviceId: device.id, playerId: player.id, iconId: player.iconId!, golden, visualMs, limitMs, spawnedAt: Date.now(),
+      timer: setTimeout(() => this.burnOut(target), limitMs + MAX_TRAVEL_MS),
     };
     this.targets.push(target);
     this.broadcast('game:spawn', this.spawnEvent(target));
   }
 
   /** Any finger on any phone. `sequenceId` is the spawn that phone believed was live. */
-  tap(deviceId: string, sequenceId: unknown) {
-    if (this.engine) return this.engine.tap(deviceId, sequenceId);
+  tap(deviceId: string, sequenceId: unknown, timing: TapTiming = {}) {
+    if (this.engine) return this.engine.tap(deviceId, sequenceId, timing);
     const device = this.players.get(deviceId);
     if (!device?.inRound || this.state !== 'ACTIVE_SPAWN') return;
     const own = this.targets.find((t) => t.deviceId === deviceId);
     if (own) {
-      if (own.seq === sequenceId) this.defuse(own, device);
+      if (own.seq !== sequenceId) return;
+      // Judge by when the finger landed on that phone, not by when the news got here.
+      const elapsed = Date.now() - own.spawnedAt;
+      const earliest = Math.max(0, elapsed - this.travel(deviceId) - 50);
+      const at = Math.min(elapsed, Math.max(0, timing.at ?? earliest));
+      // A claim faster than this phone's connection allows still counts as a hit, but earns no extra speed.
+      if (at <= own.limitMs + TAP_SLACK_MS) this.defuse(own, device, Math.round(Math.max(at, earliest)));
       return;
     }
-    if (this.config.misTapPolicy !== 'strict') return;
+    if (this.config.misTapPolicy !== 'strict' || this.closing) return;
     if (!this.targets.some((t) => t.seq === sequenceId)) return; // a late tap meant for an earlier turn
     if (Date.now() - device.defusedAt < TIMING.doubleTapGuard) return;
     // A phone cannot tell whose finger hit it, so the player whose icon is burning pays.
     this.miss(this.targets[0].playerId, 'MISTAP');
   }
 
-  private defuse(target: Target, device: Player) {
+  /** The lit phone says its ring ended untapped. Messages keep their order, so no tap can still follow. */
+  expired(deviceId: string, sequenceId: unknown, step?: unknown) {
+    if (this.engine) return this.engine.expired(deviceId, sequenceId, step);
+    const own = this.targets.find((t) => t.deviceId === deviceId && t.seq === sequenceId);
+    if (own && Date.now() - own.spawnedAt >= own.limitMs) this.burnOut(own);
+  }
+
+  private burnOut(target: Target) {
+    if (target.limitMs === target.visualMs) return this.miss(target.playerId, 'TIMEOUT');
+    // The round ended before this fuse did, so nobody pays for it.
+    this.dropTarget(target);
+    if (!this.targets.length) this.finish('TIME_UP', null);
+  }
+
+  private defuse(target: Target, device: Player, reactionMs: number) {
     this.dropTarget(target);
     this.touch();
     const now = Date.now();
-    const reactionMs = now - target.spawnedAt;
     const player = this.players.get(target.playerId)!;
     device.defusedAt = now;
     this.turn++;
@@ -366,7 +408,7 @@ export class Room {
     player.totalMs += reactionMs;
     player.fastestMs = Math.min(player.fastestMs ?? Infinity, reactionMs);
     let points = 0;
-    if (this.config.mode === 'score') {
+    if (this.has('score')) {
       points = 100 + Math.round(200 * Math.max(0, 1 - reactionMs / target.visualMs));
       if (target.golden) points *= 2;
       player.score += points;
@@ -380,43 +422,41 @@ export class Room {
   }
 
   private miss(playerId: string, reason: 'TIMEOUT' | 'MISTAP') {
-    const { mode } = this.config;
-    if (mode === 'bomb' || mode === 'chaos') return this.finish(reason, playerId);
-
+    const [lives, score] = [this.has('lives'), this.has('score')];
     this.clearTargets();
     const player = this.players.get(playerId)!;
-    let points = 0;
-    if (mode === 'lives') {
+    const points = score ? -Math.min(100, player.score) : null;
+    player.score += points ?? 0;
+    if (lives) {
       player.lives--;
       if (player.lives === 0) {
-        if (this.alive().length < 2) return this.finish(reason, playerId);
+        if (this.has('bomb') || this.alive().length < 2) return this.finish(reason, playerId);
         this.level = Math.max(1, Math.floor(this.level / 2));
       }
-    } else {
-      points = -Math.min(100, player.score);
-      player.score += points;
-    }
+    } else if (this.has('bomb') || !score) return this.finish(reason, playerId);
     this.state = 'HIT_FEEDBACK';
-    this.broadcast('game:penalty', { playerId, reason, mode, livesLeft: player.lives, points });
+    this.broadcast('game:penalty', { playerId, reason, livesLeft: lives ? player.lives : null, points });
     this.phaseTimer = setTimeout(
-      () => this.goSpawnDelay(), mode === 'lives' ? TIMING.lifeLostPause : TIMING.scoreMissPause,
+      () => this.goSpawnDelay(), lives ? TIMING.lifeLostPause : TIMING.scoreMissPause,
     );
     this.sync();
   }
 
   private finish(reason: RoundResult['reason'], loserId: string | null) {
-    const { mode } = this.config;
+    const [bomb, lives, score] = [this.has('bomb'), this.has('lives'), this.has('score')];
     const rows: LeaderboardRow[] = [...this.players.values()].filter((p) => p.inRound).map((p) => ({
       id: p.id, name: p.name, iconId: p.iconId!, hits: p.hits, fastestMs: p.fastestMs,
       avgMs: p.hits ? Math.round(p.totalMs / p.hits) : null, score: p.score, lives: p.lives,
     }));
-    const main = (r: LeaderboardRow) => (mode === 'score' ? r.score : mode === 'lives' ? r.lives : r.id === loserId ? 0 : 1);
+    /** Whoever blew up or ran out of hearts ranks below everyone still in the game. */
+    const safe = (r: LeaderboardRow) => (r.id === loserId || !r.lives ? 0 : 1);
+    const main = (r: LeaderboardRow) => (score ? r.score : lives ? r.lives : 0);
     const avg = (r: LeaderboardRow) => r.avgMs ?? 1e9;
-    rows.sort((a, b) => main(b) - main(a) || b.hits - a.hits || avg(a) - avg(b));
+    rows.sort((a, b) => safe(b) - safe(a) || main(b) - main(a) || b.hits - a.hits || avg(a) - avg(b));
     const quickest = rows.filter((r) => r.fastestMs !== null).sort((a, b) => a.fastestMs! - b.fastestMs!)[0];
     this.conclude({
-      mode, reason, loserId,
-      winnerId: mode === 'score' || mode === 'lives' ? rows[0]?.id ?? null : null,
+      modes: [...this.config.modes], reason, loserId,
+      winnerId: score || (lives && !bomb) ? rows[0]?.id ?? null : null,
       turns: this.turn,
       fastest: quickest ? { ms: quickest.fastestMs!, playerId: quickest.id } : null,
       leaderboard: rows,
@@ -450,7 +490,7 @@ export class Room {
   private spawnEvent(t: Target): SpawnEvent {
     return {
       sequenceId: t.seq, deviceId: t.deviceId, playerId: t.playerId, iconId: t.iconId, golden: t.golden,
-      visualMs: t.visualMs, elapsedMs: Date.now() - t.spawnedAt, turn: this.turn, timeLeftMs: this.timeLeft(),
+      visualMs: t.visualMs, limitMs: t.limitMs, elapsedMs: Date.now() - t.spawnedAt, turn: this.turn, timeLeftMs: this.timeLeft(),
     };
   }
 
@@ -467,6 +507,7 @@ export class Room {
   devices() { return this.connected().filter((p) => p.inRound); }
   roster() { return [...this.players.values()].filter((p) => p.inRound); }
   alive() { return this.roster().filter((p) => p.lives > 0); }
+  private has(mode: Mode) { return this.config.modes.includes(mode); }
   private inPlay() { return this.state !== 'LOBBY' && this.state !== 'ROUND_OVER'; }
   private canEditSeat(p: Player) { return !p.inRound || !this.inPlay(); }
   private bySession(sessionId: string) { return [...this.players.values()].find((p) => p.sessionId === sessionId); }
@@ -494,6 +535,7 @@ export class Room {
     clearTimeout(this.phaseTimer);
     clearTimeout(this.clockTimer);
     this.endsAt = null;
+    this.closing = false;
     this.countdown = null;
   }
 }

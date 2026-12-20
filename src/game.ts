@@ -2,14 +2,14 @@ import { useSyncExternalStore } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import type { IconId } from '../shared/icons.ts';
 import { Room } from '../server/room.ts';
-import { CODE_LENGTH, cleanName, normaliseCode } from '../shared/rules.ts';
+import { CODE_LENGTH, EXPIRE_MS, TAP_SLACK_MS, cleanName, normaliseCode } from '../shared/rules.ts';
 import type { Ack, ClientToServer, Config, PenaltyEvent, RoomSnapshot, ServerToClient, SpawnEvent } from '../shared/types.ts';
 import {
   playBeep, playBoom, playBuzzer, playFanfare, playGo, playNote, playPop, playWarn, playWhoosh, setTickTurn, setTicking, vibrate,
 } from './audio.ts';
 import { keepAwake } from './wake.ts';
 
-export interface LiveTarget extends SpawnEvent { startedAt: number }
+export interface LiveTarget extends SpawnEvent { startedAt: number; expired?: boolean }
 
 export interface View {
   online: boolean;
@@ -93,6 +93,38 @@ export function toast(text: string) {
 }
 
 const live = (e: SpawnEvent): LiveTarget => ({ ...e, startedAt: performance.now() - e.elapsedMs });
+
+/** When the finger landed. A busy phone may run our code a little later than that. */
+const landed = (stamp?: number) => {
+  const now = performance.now();
+  return stamp !== undefined && stamp <= now && now - stamp < 1000 ? stamp : now;
+};
+
+let ringTimer: ReturnType<typeof setTimeout>;
+/** When this phone's ring ends untapped, stop taking taps and tell the server nothing more is coming. */
+function watchRing() {
+  clearTimeout(ringTimer);
+  const mine = view.targets.find((t) => t.deviceId === view.me && !t.expired);
+  if (!mine) return;
+  ringTimer = setTimeout(() => {
+    if (!view.targets.includes(mine)) return;
+    set({ targets: view.targets.map((t) => (t === mine ? { ...t, expired: true } : t)) });
+    if (solo) solo.expired(mine.deviceId, mine.sequenceId);
+    else socket.emit('game:expired', { sequenceId: mine.sequenceId });
+  }, mine.startedAt + mine.limitMs + EXPIRE_MS - performance.now());
+}
+
+let recallTimer: ReturnType<typeof setTimeout>;
+/** The same for a Memory step, on every phone in the round. */
+function watchRecall() {
+  clearTimeout(recallTimer);
+  const { room, me, recallEndsAt } = view;
+  if (!room?.memory || recallEndsAt === null || room.state !== 'PLAYER_RECALL') return;
+  if (!room.players.find((p) => p.id === me)?.inRound) return;
+  const { turnId, step } = room.memory;
+  recallTimer = setTimeout(() => socket.emit('game:expired', { sequenceId: turnId, step }), recallEndsAt + EXPIRE_MS - performance.now());
+}
+
 const endsAt = (left: number | null) => (left === null ? null : performance.now() + left);
 
 // ---------- socket ----------
@@ -161,6 +193,8 @@ on('room:state_sync', (room) => {
     recallEndsAt: endsAt(room.memory?.recallLeftMs ?? null),
     ...(fresh && { hit: null, penalty: null }),
   });
+  watchRing();
+  watchRecall();
 });
 // ---------- Memory Match ----------
 
@@ -221,6 +255,7 @@ on('memory:step_hit', (e) => {
     room: { ...room, memory: { ...room.memory, step: e.step } },
     recallEndsAt: room.memory.recallMs === null || e.step === room.memory.length ? null : performance.now() + room.memory.recallMs,
   });
+  watchRecall();
   if (e.deviceId !== me) return;
   if (unconfirmed) unconfirmed--;
   else lightUp(280, 'Nice!');
@@ -268,6 +303,7 @@ on('game:spawn', (e) => {
     hit: e.deviceId === view.me ? null : view.hit,
     scoreEndsAt: endsAt(e.timeLeftMs),
   });
+  watchRing();
 });
 
 on('game:cancelled', ({ sequenceId }) => set({ targets: view.targets.filter((t) => t.sequenceId !== sequenceId) }));
@@ -352,7 +388,15 @@ export const actions = {
     if (!local((r, me) => r.selectIcon(me, iconId))) socket.emit('player:select_icon', { iconId }, complain);
   },
   setReady(ready: boolean, name?: string) { socket.emit('player:toggle_ready', { ready, name }, complain); },
-  setConfig(patch: Partial<Config>) { socket.emit('room:config', patch, complain); },
+  setConfig(patch: Partial<Config>) {
+    // Show the choice at once, so two quick picks on a slow connection build on each other.
+    const before = view.room?.config;
+    if (view.room) set({ room: { ...view.room, config: { ...view.room.config, ...patch } } });
+    socket.emit('room:config', patch, (res) => {
+      complain(res);
+      if (!res.ok && before && view.room) set({ room: { ...view.room, config: before } });
+    });
+  },
   start() {
     if (!local((r, me) => { r.setReady(me, true); return r.start(me); })) socket.emit('game:start', complain);
   },
@@ -366,10 +410,10 @@ export const actions = {
     actions.start();
   },
 
-  tapMemory() {
-    const { room, me } = view;
+  tapMemory(stamp?: number) {
+    const { room, me, recallEndsAt } = view;
     if (!room?.memory || !me || !socket.connected) return;
-    const now = performance.now();
+    const now = landed(stamp);
     if (now - lastMemoryTap < BOUNCE_MS) return;
     lastMemoryTap = now;
     const early = room.state === 'PATTERN_PLAYBACK' || (room.state === 'PLAYER_RECALL' && now < recallOpensAt);
@@ -380,18 +424,20 @@ export const actions = {
       return;
     }
     if (room.state !== 'PLAYER_RECALL' || room.memory.step >= room.memory.length) return;
+    const left = recallEndsAt === null ? undefined : recallEndsAt - now;
+    if (left !== undefined && left < -TAP_SLACK_MS) return; // time is up on this phone
     unconfirmed++;
     vibrate([35]);
     lightUp(280, ['Zap!', 'Pop!', 'Nice!'][flashId % 3]);
-    socket.emit('game:tap', { sequenceId: room.memory.turnId });
+    socket.emit('game:tap', { sequenceId: room.memory.turnId, step: room.memory.step, left });
   },
 
   /** A finger landed anywhere on this phone during play. */
-  tap() {
+  tap(stamp?: number) {
     const { room, me, targets } = view;
     if (!room || !me || (!solo && !socket.connected)) return;
     const mine = targets.find((t) => t.deviceId === me);
-    const now = performance.now();
+    const now = landed(stamp);
     if (!mine) {
       // Only strict mode cares about taps on dark phones.
       if (room.config.misTapPolicy === 'strict' && targets[0] && now - lastHitAt > 400) {
@@ -399,6 +445,8 @@ export const actions = {
       }
       return;
     }
+    const at = now - mine.startedAt;
+    if (mine.expired || at > mine.limitMs + TAP_SLACK_MS) return; // too late: never cheer for a tap that cannot count
     handled.add(mine.sequenceId);
     lastHitAt = now;
     playPop();
@@ -406,8 +454,8 @@ export const actions = {
     // Show the hit at once; the server still has the final word.
     const hit = mine.sequenceId;
     set({ targets: targets.filter((t) => t !== mine), hit });
-    if (solo) solo.tap(me, hit);
-    else socket.emit('game:tap', { sequenceId: hit });
+    if (solo) solo.tap(me, hit, { at });
+    else socket.emit('game:tap', { sequenceId: hit, at });
     clearTimeout(hitTimer);
     hitTimer = setTimeout(() => { if (view.hit === hit) set({ hit: null }); }, 280);
   },

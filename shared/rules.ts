@@ -1,11 +1,17 @@
-import type { Mode } from './types.ts';
+import type { Mode, TapTiming } from './types.ts';
 
 export const MAX_PLAYERS = 10;
 export const MIN_PLAYERS = 2;
 export const START_LIVES = 3;
 export const SCORE_ROUND_MS = 60_000;
 export const CHAOS_AFTER_TURN = 10;
-export const GRACE_MS = 120;
+/** A phone shows things a moment after they happen, so a tap this much past the end of the ring still counts. */
+export const TAP_SLACK_MS = 60;
+/** When a phone reports that its ring ended untapped. Later than the slack, so a last-moment tap goes first. */
+export const EXPIRE_MS = 100;
+/** Longest the server waits past the end of a ring for news from a slow phone. */
+export const MAX_TRAVEL_MS = 800;
+export const MAX_MODES = 3;
 export const COUNTDOWN_FROM = 3;
 export const HIGH_PING_MS = 150;
 
@@ -17,6 +23,13 @@ export const CURVES: Record<Mode, Curve> = {
   chaos: { startMs: 2200, floorMs: 750, decay: 0.9 },
   score: { startMs: 1700, floorMs: 1000, decay: 0.9 },
 };
+
+/** Timing sent by a phone. Never trust it: keep only finite numbers. */
+export function cleanTiming(raw: unknown): TapTiming {
+  const p = (raw ?? {}) as Record<string, unknown>;
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  return { at: num(p.at), step: num(p.step), left: num(p.left) };
+}
 
 /** Fuse length shown to players on spawn n (1-based): floor + (start - floor) * decay^(n-1). */
 export function fuseMs(mode: Mode, n: number): number {

@@ -46,7 +46,7 @@ export function Board({ room, self }: { room: RoomSnapshot; self: PublicPlayer }
   return (
     <div
       className="arena" role="button" aria-label={mine ? `Tap ${iconInfo(mine.iconId).label}` : 'Wait for your icon'}
-      onPointerDown={(e) => { e.preventDefault(); actions.tap(); }}
+      onPointerDown={(e) => { e.preventDefault(); actions.tap(e.timeStamp); }}
     >
       {mine ? <Target key={mine.sequenceId} t={mine} /> : penalty ? <Penalty room={room} /> : <Idle room={room} self={self} />}
       {hit !== null && !mine && <div className="flash" key={hit}><b>Pow!</b></div>}
@@ -81,7 +81,7 @@ function Target({ t }: { t: LiveTarget }) {
         </svg>
         <HeroIcon id={t.iconId} large dark={t.golden || undefined} />
       </div>
-      <div className="tap">Tap!</div>
+      <div className="tap">{t.expired ? 'Time’s up!' : 'Tap!'}</div>
     </div>
   );
 }
@@ -94,9 +94,8 @@ function Penalty({ room }: { room: RoomSnapshot }) {
     <div className="target penalty" style={tint('#ff8a00')}>
       <HeroIcon id={who.iconId} large dark={false} />
       <div className="strap">{who.name} {penalty.reason === 'MISTAP' ? 'pays: wrong phone!' : 'missed!'}</div>
-      {penalty.mode === 'score' ? <div className="tap">{penalty.points || 'No'} points</div>
-        : penalty.livesLeft ? <Hearts lives={penalty.livesLeft} />
-        : <div className="tap">Out!</div>}
+      {penalty.livesLeft !== null && (penalty.livesLeft ? <Hearts lives={penalty.livesLeft} /> : <div className="tap">Out!</div>)}
+      {penalty.points !== null && <div className="tap">{penalty.points || 'No'} points</div>}
     </div>
   );
 }
@@ -112,13 +111,13 @@ function Clock({ endsAt }: { endsAt: number }) {
 
 function Idle({ room, self }: { room: RoomSnapshot; self: PublicPlayer }) {
   const { scoreEndsAt } = useGame();
-  const { mode } = room.config;
+  const { modes } = room.config;
   return (
     <div className="idle">
       {self.iconId && <HeroIcon id={self.iconId} dark={false} />}
-      {mode === 'lives' && <Hearts lives={self.lives} />}
-      {mode === 'lives' && !self.lives && <div className="out">You’re out!<br />Your phone still plays.</div>}
-      {mode === 'score' && <div className="score">{self.score}</div>}
+      {modes.includes('lives') && <Hearts lives={self.lives} />}
+      {modes.includes('lives') && !self.lives && <div className="out">You’re out!<br />Your phone still plays.</div>}
+      {modes.includes('score') && <div className="score">{self.score}</div>}
       {scoreEndsAt !== null && <Clock endsAt={scoreEndsAt} />}
     </div>
   );
@@ -128,14 +127,15 @@ export function Over({ room, result }: { room: RoomSnapshot; result: RoundResult
   const find = (id?: string | null) => result.leaderboard.find((r) => r.id === id);
   const solo = !room.roomId;
   const winner = find(result.winnerId);
-  const star = winner ?? find(result.loserId);
+  const loser = find(result.loserId);
+  const star = winner ?? loser;
   const quick = find(result.fastest?.playerId);
 
   return (
     <section className="over" style={tint(star ? iconInfo(star.iconId).color : '#f22b15')}>
       <div className="boom" />
-      <h2>{result.mode === 'score' ? 'Time’s up!' : 'Kaboom!'}</h2>
-      <div className="strap">Round over!</div>
+      <h2>{result.reason === 'TIME_UP' ? 'Time’s up!' : 'Kaboom!'}</h2>
+      <div className="strap">{winner && loser && result.modes.includes('bomb') ? `${loser.name} blew up!` : 'Round over!'}</div>
       {star && <div className={winner ? 'won' : 'lost'}><HeroIcon id={star.iconId} />{!winner && <X />}</div>}
       <div className="summary">
         <h3>
@@ -157,7 +157,7 @@ export function Over({ room, result }: { room: RoomSnapshot; result: RoundResult
               <li key={r.id} className="player">
                 <b style={{ background: iconInfo(r.iconId).color }}><HeroIcon id={r.iconId} /></b>
                 <strong>{r.name}</strong>
-                <em>{result.mode === 'score' ? `${r.score} pts` : `${r.hits} hits`}</em>
+                <em>{result.modes.includes('score') ? `${r.score} pts` : `${r.hits} hits`}</em>
               </li>
             ))}
           </ol>

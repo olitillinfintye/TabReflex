@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import { Server } from 'socket.io';
-import { CODE_ALPHABET, CODE_LENGTH, cleanName, normaliseCode } from '../shared/rules.ts';
+import { CODE_ALPHABET, CODE_LENGTH, cleanName, cleanTiming, normaliseCode } from '../shared/rules.ts';
 import type { Ack, ClientToServer, ServerToClient } from '../shared/types.ts';
 import { Limiter } from './limiter.ts';
 import { Room } from './room.ts';
@@ -97,7 +97,11 @@ export function attachSockets(http: HttpServer, opts: { trustProxy?: boolean } =
     socket.on('game:reset', (cb) => act(cb, (s) => s.room.reset(s.playerId)));
     socket.on('game:tap', (p) => {
       const seat = socket.data.seat;
-      if (seat && taps.allow(socket.id)) seat.room.tap(seat.playerId, p?.sequenceId);
+      if (seat && taps.allow(socket.id)) seat.room.tap(seat.playerId, p?.sequenceId, cleanTiming(p));
+    });
+    socket.on('game:expired', (p) => {
+      const seat = socket.data.seat;
+      if (seat && taps.allow(socket.id)) seat.room.expired(seat.playerId, p?.sequenceId, p?.step);
     });
 
     socket.on('disconnect', () => {
@@ -121,7 +125,7 @@ export function attachSockets(http: HttpServer, opts: { trustProxy?: boolean } =
       const pings = [...room.players.values()].flatMap((p) => (p.pingMs === null ? [] : [[p.id, p.pingMs] as const]));
       io.to(room.id).volatile.emit('net:pings', Object.fromEntries(pings));
     }
-  }, 4000);
+  }, 2000);
 
   const sweeper = setInterval(() => {
     const now = Date.now();

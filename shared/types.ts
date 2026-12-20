@@ -10,7 +10,8 @@ export type Connection = 'CONNECTED' | 'RECONNECTING';
 
 export interface Config {
   game: Game;
-  mode: Mode;
+  /** One to three Reflex modes played together. */
+  modes: Mode[];
   misTapPolicy: MisTapPolicy;
   memoryMode: MemoryMode;
   /** Marathon only, 3 to 10. */
@@ -70,6 +71,8 @@ export interface SpawnEvent {
   iconId: IconId;
   golden: boolean;
   visualMs: number;
+  /** When taps stop counting: the fuse, or the end of a Score round if that comes first. */
+  limitMs: number;
   /** Time already burnt; non-zero only when resyncing a phone mid-spawn. */
   elapsedMs: number;
   turn: number;
@@ -88,9 +91,10 @@ export interface DefusedEvent {
 export interface PenaltyEvent {
   playerId: string;
   reason: 'TIMEOUT' | 'MISTAP';
-  mode: Mode;
-  livesLeft: number;
-  points: number;
+  /** Null when the round has no hearts. */
+  livesLeft: number | null;
+  /** Null when the round has no points. */
+  points: number | null;
 }
 
 export interface LeaderboardRow {
@@ -108,7 +112,8 @@ export interface LeaderboardRow {
 }
 
 export interface RoundResult {
-  mode: Mode | 'memory';
+  /** Empty after a Memory Match. */
+  modes: Mode[];
   reason: 'TIMEOUT' | 'MISTAP' | 'TIME_UP' | 'LAST_STANDING' | 'ROUNDS_DONE';
   loserId: string | null;
   winnerId: string | null;
@@ -135,6 +140,15 @@ export interface RoomSnapshot {
 
 export type Ack<T = object> = ({ ok: true } & T) | { ok: false; error: string; code?: string };
 export type AckFn<T = object> = (res: Ack<T>) => void;
+
+/** When a finger landed, measured on the clock of the phone it landed on. */
+export interface TapTiming {
+  /** Reflex: ms since the icon appeared on that phone. */
+  at?: number;
+  /** Memory Match: the step that phone was showing, and the ms left on its timer. */
+  step?: number;
+  left?: number;
+}
 
 export interface ServerToClient {
   'room:state_sync': (s: RoomSnapshot) => void;
@@ -169,5 +183,7 @@ export interface ClientToServer {
   'game:start': (cb: AckFn) => void;
   'game:reset': (cb: AckFn) => void;
   /** `sequenceId` is the spawn id in Reflex and the turn id in Memory Match. */
-  'game:tap': (p: { sequenceId: number }) => void;
+  'game:tap': (p: { sequenceId: number } & TapTiming) => void;
+  /** This phone's ring ran out untapped, so no tap from it is still on the way. */
+  'game:expired': (p: { sequenceId: number; step?: number }) => void;
 }
